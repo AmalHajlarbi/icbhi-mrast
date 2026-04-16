@@ -71,15 +71,37 @@ def extract_mfcc(audio: np.ndarray, sr: int = Config.SAMPLE_RATE) -> np.ndarray:
  
 def extract_cqt(audio: np.ndarray, sr: int = Config.SAMPLE_RATE) -> np.ndarray:
     """Constant-Q Transform in dB → shape (N_CQT_BINS, SPEC_TIME)."""
+    """Extraction CQT robuste avec protection contre le dépassement de Nyquist."""
+    
+    fmin = librosa.note_to_hz("C1") # ~32.7 Hz
+    nyquist = sr / 2
+    
+    # Calculer le nombre de bins maximum possible pour ne pas dépasser Nyquist
+    # On laisse une marge de sécurité (0.95) pour les largeurs de bande des filtres
+    n_bins_max = int(np.floor(Config.CQT_BINS_PER_OCTAVE * np.log2(nyquist * 0.95 / fmin)))
+    
+    # On prend le minimum entre votre Config (84) et le maximum technique
+    n_bins = min(Config.N_CQT_BINS, n_bins_max)
+
     cqt = np.abs(librosa.cqt(
         y=audio,
         sr=sr,
         hop_length=Config.HOP_LENGTH,
-        fmin=librosa.note_to_hz("C1"),     # ~32.7 Hz
-        n_bins=Config.N_CQT_BINS,
+        fmin=fmin,
+        n_bins=n_bins,
         bins_per_octave=Config.CQT_BINS_PER_OCTAVE,
+        filter_scale=0.8 # Aide à garder les filtres "serrés" sous Nyquist
     ))
+    
     cqt_db = librosa.amplitude_to_db(cqt, ref=np.max)
+    
+    # Si n_bins est inférieur à 84 (ex: 81), on complète avec du vide (padding) 
+    # pour que le modèle reçoive toujours la même taille d'image
+    if cqt_db.shape[0] < Config.N_CQT_BINS:
+        pad_width = Config.N_CQT_BINS - cqt_db.shape[0]
+        cqt_db = np.pad(cqt_db, ((0, pad_width), (0, 0)), mode='constant', constant_values=-80)
+    elif cqt_db.shape[0] > Config.N_CQT_BINS:
+        cqt_db = cqt_db[:Config.N_CQT_BINS, :]
     cqt_db = resize_time(cqt_db, Config.SPEC_TIME)
     return normalize_2d(cqt_db).astype(np.float32)
  
