@@ -3,7 +3,7 @@ preprocessing.py — Pipeline audio complet
   - Cyclic padding (8 s)
   - Mel-Spectrogram (128 mels)
   - MFCC + Delta + Delta² (40×3 = 120 coefficients)
-  - CQT (84 bins)
+  - CQT (96 bins)
   - Normalisation par instance
   - Data augmentation médicalement cohérente
   - Cache optionnel (.npy) pour Kaggle
@@ -71,7 +71,7 @@ def extract_mfcc(audio: np.ndarray, sr: int = Config.SAMPLE_RATE) -> np.ndarray:
  
 def extract_cqt(audio: np.ndarray, sr: int = Config.SAMPLE_RATE) -> np.ndarray:
     """Constant-Q Transform in dB → shape (N_CQT_BINS, SPEC_TIME)."""
-    # Calcul du nombre max de bins possible pour ce sr
+    cqt = np.abs(librosa.cqt(
     import librosa
     n_bins_max = int(np.floor(12 * np.log2((sr / 2) / Config.CQT_FMIN)))
     n_bins = min(Config.N_CQT_BINS, n_bins_max)
@@ -100,19 +100,19 @@ def extract_features(audio: np.ndarray,
     Retourne un dict de tenseurs prêts à entrer dans MR-AST.
         mel  : (1, 128, 313)
         mfcc : (1, 120, 313)
-        cqt  : (1, 84,  313)
+        cqt  : (1, 96,  313)
     """
     audio = cyclic_pad(audio, Config.N_SAMPLES)
     audio = audio / (np.max(np.abs(audio)) + 1e-8)
  
     mel  = extract_mel(audio, sr)   # (128, 313)
     mfcc = extract_mfcc(audio, sr)  # (120, 313)
-    cqt  = extract_cqt(audio, sr)   # (84, 313)
+    cqt  = extract_cqt(audio, sr)   # (96, 313)
  
     return {
         "mel":  torch.from_numpy(mel).unsqueeze(0),   # (1,128,313)
         "mfcc": torch.from_numpy(mfcc).unsqueeze(0),  # (1,120,313)
-        "cqt":  torch.from_numpy(cqt).unsqueeze(0),   # (1, 84,313)
+        "cqt":  torch.from_numpy(cqt).unsqueeze(0),   # (1, 96,313)
     }
  
  
