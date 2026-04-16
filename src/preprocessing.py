@@ -71,37 +71,25 @@ def extract_mfcc(audio: np.ndarray, sr: int = Config.SAMPLE_RATE) -> np.ndarray:
  
 def extract_cqt(audio: np.ndarray, sr: int = Config.SAMPLE_RATE) -> np.ndarray:
     """Constant-Q Transform in dB → shape (N_CQT_BINS, SPEC_TIME)."""
-    # 1. Paramètres ultra-conservateurs
-    # On commence plus haut (C2 ≈ 65Hz) et on met peu de bins (60)
-    # Fréquence max atteinte : 65 * 2^(60/12) = 65 * 32 = 2080 Hz. 
-    # C'est très loin de 8000 Hz !
-    fmin_safe = librosa.note_to_hz("C2") 
-    n_bins_safe = 60 
-
-    # 2. Calcul avec gestion d'erreur totale
-    try:
-        cqt = np.abs(librosa.cqt(
-            y=audio,
-            sr=sr,
-            hop_length=Config.HOP_LENGTH,
-            fmin=fmin_safe,
-            n_bins=n_bins_safe,
-            bins_per_octave=12,
-            filter_scale=0.8
-        ))
-        cqt_db = librosa.amplitude_to_db(cqt, ref=np.max)
-    except Exception as e:
-        # Si même là ça rate, on renvoie du silence pour ne pas stopper le train
-        print(f"⚠️ Erreur CQT sur un fichier, passage en mode fallback : {e}")
-        return np.zeros((Config.N_CQT_BINS, Config.SPEC_TIME), dtype=np.float32)
-
-    # 3. Padding pour atteindre la taille Config.N_CQT_BINS (84)
-    # Le modèle attend 84, on lui donne 60 vraies infos + 24 lignes de "silence"
-    if cqt_db.shape[0] < Config.N_CQT_BINS:
-        diff = Config.N_CQT_BINS - cqt_db.shape[0]
-        cqt_db = np.pad(cqt_db, ((0, diff), (0, 0)), mode='constant', constant_values=cqt_db.min())
-    else:
-        cqt_db = cqt_db[:Config.N_CQT_BINS, :]
+    # Calcul du nombre max de bins possible pour ce sr
+    import librosa
+    n_bins_max = int(np.floor(12 * np.log2((sr / 2) / Config.CQT_FMIN)))
+    n_bins = min(Config.N_CQT_BINS, n_bins_max)
+    
+    cqt = np.abs(librosa.cqt(
+        y=audio,
+        sr=sr,
+        hop_length=Config.HOP_LENGTH,
+        fmin=Config.CQT_FMIN,
+        n_bins=n_bins,
+        bins_per_octave=12,
+    ))
+    cqt_db = librosa.amplitude_to_db(cqt, ref=np.max)
+    # Resize pour garantir la shape attendue (N_CQT_BINS, SPEC_TIME)
+    if n_bins < Config.N_CQT_BINS:
+        pad = np.full((Config.N_CQT_BINS - n_bins, cqt_db.shape[1]), cqt_db.min())
+        cqt_db = np.vstack([cqt_db, pad])
+    return cqt_db
     cqt_db = resize_time(cqt_db, Config.SPEC_TIME)
     return normalize_2d(cqt_db).astype(np.float32)
  
