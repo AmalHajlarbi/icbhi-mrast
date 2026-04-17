@@ -72,24 +72,14 @@ def extract_mfcc(audio: np.ndarray, sr: int = Config.SAMPLE_RATE) -> np.ndarray:
 def extract_cqt(audio: np.ndarray, sr: int = Config.SAMPLE_RATE) -> np.ndarray:
     """Constant-Q Transform in dB → shape (N_CQT_BINS, SPEC_TIME)."""
     cqt = np.abs(librosa.cqt(
-    import librosa
-    n_bins_max = int(np.floor(12 * np.log2((sr / 2) / Config.CQT_FMIN)))
-    n_bins = min(Config.N_CQT_BINS, n_bins_max)
-    
-    cqt = np.abs(librosa.cqt(
         y=audio,
         sr=sr,
         hop_length=Config.HOP_LENGTH,
-        fmin=Config.CQT_FMIN,
-        n_bins=n_bins,
-        bins_per_octave=12,
+        fmin=librosa.note_to_hz("C1"),     # ~32.7 Hz
+        n_bins=Config.N_CQT_BINS,
+        bins_per_octave=Config.CQT_BINS_PER_OCTAVE,
     ))
     cqt_db = librosa.amplitude_to_db(cqt, ref=np.max)
-    # Resize pour garantir la shape attendue (N_CQT_BINS, SPEC_TIME)
-    if n_bins < Config.N_CQT_BINS:
-        pad = np.full((Config.N_CQT_BINS - n_bins, cqt_db.shape[1]), cqt_db.min())
-        cqt_db = np.vstack([cqt_db, pad])
-    return cqt_db
     cqt_db = resize_time(cqt_db, Config.SPEC_TIME)
     return normalize_2d(cqt_db).astype(np.float32)
  
