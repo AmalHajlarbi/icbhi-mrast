@@ -26,97 +26,66 @@ import librosa
 # ─── Parser annotations ICBHI ────────────────────────────────────────────────
  
 def parse_icbhi(data_dir: str, split_file: str) -> Tuple[List[dict], List[dict]]:
-    """
-    Retourne (train_samples, test_samples).
-    Chaque sample : {path, patient_id, start, end, label, split}
- 
-    Format annotations ICBHI (.txt) :
-        <début_cycle> <fin_cycle> <crackle> <wheeze>
-        ex : 0.036 1.115 0 0
- 
-    Format split file (patient_list_foldwise.txt) :
-        <patient_id> <train|test>   (une ligne par patient)
-    """
-    # Lire le fichier de split patient
-    patient_split: Dict[str, str] = {}
+    # 1. Charger le mapping officiel {nom_fichier: split}
+    file_split: Dict[str, str] = {}
     if os.path.exists(split_file):
-        with open(split_file) as f:
+        print(f"[Dataset] Loading official split from {split_file}")
+        with open(split_file, 'r') as f:
             for line in f:
-                parts = line.strip().split()
+                parts = line.strip().split() # Gère espaces ou tabulations
                 if len(parts) >= 2:
-                    patient_split[parts[0]] = parts[1].lower()
+                    # parts[0] est le nom du fichier (ex: 101_1b1_Al_sc_Medtr)
+                    file_split[parts[0]] = parts[1].lower()
     else:
-        # Fallback : split 60/40 par patient si fichier absent
-        print(f"[WARNING] split file not found at {split_file}. Using 60/40 fallback.")
-        patient_split = {}
- 
+        print(f"[ERROR] Split file NOT FOUND at {split_file}")
+        # On ne fait pas de fallback ici pour forcer l'usage du split officiel
+        return [], []
+
     train_samples: List[dict] = []
     test_samples:  List[dict] = []
- 
-    # Glob tous les fichiers .txt d'annotations
+
+    # 2. Lister les fichiers d'annotations
     txt_files = sorted(glob.glob(os.path.join(data_dir, "*.txt")))
-    if len(txt_files) == 0:
-        # Chercher dans les sous-dossiers
-        txt_files = sorted(glob.glob(os.path.join(data_dir, "**", "*.txt"),
-                                     recursive=True))
- 
+    
     for txt_path in txt_files:
         basename = os.path.splitext(os.path.basename(txt_path))[0]
- 
-        # Chercher le fichier audio correspondant (.wav ou .flac)
         wav_path = txt_path.replace(".txt", ".wav")
-        if not os.path.exists(wav_path):
-            wav_path = txt_path.replace(".txt", ".flac")
+        
         if not os.path.exists(wav_path):
             continue
- 
-        # Extraire patient_id : premier champ numérique du nom de fichier
-        # Format ICBHI : <patient_id>_<recording_index>_<...>.txt
+
+        # Déterminer le split via le nom de fichier complet
+        split = file_split.get(basename)
+        if split is None:
+            continue # Si le fichier n'est pas dans le split officiel, on l'ignore
+
         patient_id = basename.split("_")[0]
- 
-        # Déterminer le split
-        if patient_split:
-            split = patient_split.get(patient_id, "train")
-        else:
-            # Fallback déterministe basé sur patient_id hash
-            split = "test" if (int(patient_id) % 5 == 0) else "train"
- 
-        # Lire les cycles annotés
-        with open(txt_path) as f:
+
+        with open(txt_path, 'r') as f:
             for line in f:
                 parts = line.strip().split()
-                if len(parts) < 4:
-                    continue
+                if len(parts) < 4: continue
+                
                 try:
-                    start   = float(parts[0])
-                    end     = float(parts[1])
-                    crackle = int(parts[2])
-                    wheeze  = int(parts[3])
-                except ValueError:
-                    continue
- 
-                if end <= start:
-                    continue
- 
-                label  = annotation_to_label(crackle, wheeze)
+                    start, end = float(parts[0]), float(parts[1])
+                    c, w = int(parts[2]), int(parts[3])
+                except ValueError: continue
+
+                if end <= start: continue
+
+                label = annotation_to_label(c, w)
                 sample = {
-                    "path":       wav_path,
-                    "patient_id": patient_id,
-                    "start":      start,
-                    "end":        end,
-                    "label":      label,
-                    "split":      split,
-                    "basename":   basename,
+                    "path": wav_path, "patient_id": patient_id,
+                    "start": start, "end": end, "label": label,
+                    "split": split, "basename": basename
                 }
+
                 if split == "train":
                     train_samples.append(sample)
                 else:
                     test_samples.append(sample)
- 
-    print(f"[Dataset] Train: {len(train_samples)} cycles  "
-          f"Test: {len(test_samples)} cycles")
-    _print_class_dist("Train", train_samples)
-    _print_class_dist("Test",  test_samples)
+
+    print(f"[Dataset] Final Official Split -> Train: {len(train_samples)} | Test: {len(test_samples)}")
     return train_samples, test_samples
  
  
