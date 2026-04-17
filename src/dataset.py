@@ -24,55 +24,48 @@ import librosa
  
  
 # ─── Parser annotations ICBHI ────────────────────────────────────────────────
- 
 def parse_icbhi(data_dir: str, split_file: str) -> Tuple[List[dict], List[dict]]:
-    """
-    Version robuste : gère la récursivité des dossiers et le nettoyage des noms.
-    """
-    # 1. Charger le mapping officiel {nom_fichier: split}
     file_split: Dict[str, str] = {}
     if os.path.exists(split_file):
         print(f"[Dataset] Loading official split from {split_file}")
         with open(split_file, 'r') as f:
             for line in f:
-                # .strip() est crucial pour enlever les espaces/tabulations invisibles
-                parts = line.strip().split() 
+                parts = line.strip().split()
                 if len(parts) >= 2:
-                    # On stocke le nom du fichier en minuscules pour éviter les erreurs de casse
-                    file_split[parts[0].strip()] = parts[1].strip().lower()
-    else:
-        print(f"[ERROR] Split file NOT FOUND at {split_file}")
-        return [], []
-
-    train_samples: List[dict] = []
-    test_samples:  List[dict] = []
-
-    # 2. Lister les fichiers d'annotations avec RECURSIVITE (**)
-    # C'est ici que ça bloquait : on cherche dans TOUS les sous-dossiers
-    txt_files = sorted(glob.glob(os.path.join(data_dir, "**", "*.txt"), recursive=True))
+                    # On nettoie le nom du fichier (parts[0]) de toute extension possible
+                    clean_name = parts[0].replace('.wav', '').replace('.txt', '').strip()
+                    file_split[clean_name] = parts[1].strip().lower()
     
-    # Si le dossier audio_and_txt_files est le data_dir direct, on tente aussi le glob simple
-    if not txt_files:
-        txt_files = sorted(glob.glob(os.path.join(data_dir, "*.txt")))
+    print(f"[Debug] Split file loaded: {len(file_split)} entries.")
 
-    print(f"[Debug] Nombre de fichiers .txt trouvés sur le disque : {len(txt_files)}")
+    train_samples, test_samples = [], []
+
+    # Utilisation de rglob pour être certain de trouver les fichiers peu importe l'arborescence
+    from pathlib import Path
+    path_obj = Path(data_dir)
+    txt_files = list(path_obj.rglob("*.txt"))
+    
+    # Sécurité si rglob échoue (selon version OS)
+    if not txt_files:
+        txt_files = [Path(f) for f in glob.glob(os.path.join(data_dir, "**", "*.txt"), recursive=True)]
+
+    print(f"[Debug] Files found on disk: {len(txt_files)}")
+
+    if len(txt_files) > 0:
+        print(f"[Debug] Example file found: {txt_files[0].name}")
 
     for txt_path in txt_files:
-        basename = os.path.splitext(os.path.basename(txt_path))[0]
-        
-        # Déterminer le split via le nom de fichier
+        # On récupère le nom sans extension (ex: 101_1b1_Al_sc_Medtr)
+        basename = txt_path.stem 
         split = file_split.get(basename)
-        
-        if split is None:
-            # Optionnel : décommenter pour voir quels fichiers sont ignorés
-            # print(f"Ignoré (pas dans le split) : {basename}")
-            continue 
 
-        wav_path = txt_path.replace(".txt", ".wav")
-        if not os.path.exists(wav_path):
-            # Certains datasets utilisent .flac au lieu de .wav
-            wav_path = txt_path.replace(".txt", ".flac")
-            if not os.path.exists(wav_path):
+        if split is None:
+            continue
+
+        wav_path = txt_path.with_suffix('.wav')
+        if not wav_path.exists():
+            wav_path = txt_path.with_suffix('.flac')
+            if not wav_path.exists():
                 continue
 
         patient_id = basename.split("_")[0]
@@ -81,27 +74,25 @@ def parse_icbhi(data_dir: str, split_file: str) -> Tuple[List[dict], List[dict]]
             for line in f:
                 parts = line.strip().split()
                 if len(parts) < 4: continue
-                
                 try:
                     start, end = float(parts[0]), float(parts[1])
                     c, w = int(parts[2]), int(parts[3])
-                except ValueError: continue
+                    
+                    label = annotation_to_label(c, w)
+                    sample = {
+                        "path": str(wav_path), "patient_id": patient_id,
+                        "start": start, "end": end, "label": label,
+                        "split": split, "basename": basename
+                    }
 
-                if end <= start: continue
+                    if split == "train":
+                        train_samples.append(sample)
+                    else:
+                        test_samples.append(sample)
+                except ValueError:
+                    continue
 
-                label = annotation_to_label(c, w)
-                sample = {
-                    "path": wav_path, "patient_id": patient_id,
-                    "start": start, "end": end, "label": label,
-                    "split": split, "basename": basename
-                }
-
-                if split == "train":
-                    train_samples.append(sample)
-                else:
-                    test_samples.append(sample)
-
-    print(f"[Dataset] Final Official Split -> Train: {len(train_samples)} | Test: {len(test_samples)}")
+    print(f"[Dataset] Final -> Train: {len(train_samples)} | Test: {len(test_samples)}")
     return train_samples, test_samples
  
 def _print_class_dist(split_name: str, samples: List[dict]) -> None:
