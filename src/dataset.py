@@ -26,38 +26,54 @@ import librosa
 # ─── Parser annotations ICBHI ────────────────────────────────────────────────
  
 def parse_icbhi(data_dir: str, split_file: str) -> Tuple[List[dict], List[dict]]:
+    """
+    Version robuste : gère la récursivité des dossiers et le nettoyage des noms.
+    """
     # 1. Charger le mapping officiel {nom_fichier: split}
     file_split: Dict[str, str] = {}
     if os.path.exists(split_file):
         print(f"[Dataset] Loading official split from {split_file}")
         with open(split_file, 'r') as f:
             for line in f:
-                parts = line.strip().split() # Gère espaces ou tabulations
+                # .strip() est crucial pour enlever les espaces/tabulations invisibles
+                parts = line.strip().split() 
                 if len(parts) >= 2:
-                    # parts[0] est le nom du fichier (ex: 101_1b1_Al_sc_Medtr)
-                    file_split[parts[0]] = parts[1].lower()
+                    # On stocke le nom du fichier en minuscules pour éviter les erreurs de casse
+                    file_split[parts[0].strip()] = parts[1].strip().lower()
     else:
         print(f"[ERROR] Split file NOT FOUND at {split_file}")
-        # On ne fait pas de fallback ici pour forcer l'usage du split officiel
         return [], []
 
     train_samples: List[dict] = []
     test_samples:  List[dict] = []
 
-    # 2. Lister les fichiers d'annotations
-    txt_files = sorted(glob.glob(os.path.join(data_dir, "*.txt")))
+    # 2. Lister les fichiers d'annotations avec RECURSIVITE (**)
+    # C'est ici que ça bloquait : on cherche dans TOUS les sous-dossiers
+    txt_files = sorted(glob.glob(os.path.join(data_dir, "**", "*.txt"), recursive=True))
     
+    # Si le dossier audio_and_txt_files est le data_dir direct, on tente aussi le glob simple
+    if not txt_files:
+        txt_files = sorted(glob.glob(os.path.join(data_dir, "*.txt")))
+
+    print(f"[Debug] Nombre de fichiers .txt trouvés sur le disque : {len(txt_files)}")
+
     for txt_path in txt_files:
         basename = os.path.splitext(os.path.basename(txt_path))[0]
-        wav_path = txt_path.replace(".txt", ".wav")
         
-        if not os.path.exists(wav_path):
-            continue
-
-        # Déterminer le split via le nom de fichier complet
+        # Déterminer le split via le nom de fichier
         split = file_split.get(basename)
+        
         if split is None:
-            continue # Si le fichier n'est pas dans le split officiel, on l'ignore
+            # Optionnel : décommenter pour voir quels fichiers sont ignorés
+            # print(f"Ignoré (pas dans le split) : {basename}")
+            continue 
+
+        wav_path = txt_path.replace(".txt", ".wav")
+        if not os.path.exists(wav_path):
+            # Certains datasets utilisent .flac au lieu de .wav
+            wav_path = txt_path.replace(".txt", ".flac")
+            if not os.path.exists(wav_path):
+                continue
 
         patient_id = basename.split("_")[0]
 
@@ -87,7 +103,6 @@ def parse_icbhi(data_dir: str, split_file: str) -> Tuple[List[dict], List[dict]]
 
     print(f"[Dataset] Final Official Split -> Train: {len(train_samples)} | Test: {len(test_samples)}")
     return train_samples, test_samples
- 
  
 def _print_class_dist(split_name: str, samples: List[dict]) -> None:
     if not samples:
