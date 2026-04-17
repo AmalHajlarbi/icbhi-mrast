@@ -10,7 +10,7 @@ import torch
 class Config:
     # ─── Paths ────────────────────────────────────────────────────────────────
     DATA_DIR   = "/kaggle/input/respiratory-sound-database/Respiratory_Sound_Database/Respiratory_Sound_Database/audio_and_txt_files"
-    SPLIT_FILE = "/kaggle/input/respiratory-sound-database/Respiratory_Sound_Database/Respiratory_Sound_Database/patient_list_foldwise.txt"
+    SPLIT_FILE = "/kaggle/working/icbhi-mrast/ICBHI_challenge_train_test.txt"
     OUTPUT_DIR = "/kaggle/working/outputs"
     CACHE_DIR  = "/kaggle/working/cache"          # pre-computed spectrograms
  
