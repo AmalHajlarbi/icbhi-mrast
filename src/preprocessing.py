@@ -16,6 +16,7 @@ from typing import Dict, Optional, Tuple
 import numpy as np
 import librosa
 import torch
+import math
  
 from config import Config
 from utils import cyclic_pad
@@ -71,14 +72,34 @@ def extract_mfcc(audio: np.ndarray, sr: int = Config.SAMPLE_RATE) -> np.ndarray:
  
 def extract_cqt(audio: np.ndarray, sr: int = Config.SAMPLE_RATE) -> np.ndarray:
     """Constant-Q Transform in dB → shape (N_CQT_BINS, SPEC_TIME)."""
+    """CQT in dB -> shape (N_CQT_BINS, SPEC_TIME). BUGFIX: safe n_bins vs Nyquist."""
+    fmin_hz  = librosa.note_to_hz("C1")  # ~32.7 Hz
+    nyquist  = sr / 2.0
+    
+    # Calcul dynamique du maximum autorisé par Librosa (marge de sécurité de 12%)
+    safe_max = int(math.floor(
+        math.log2(nyquist * 0.88 / fmin_hz) * Config.CQT_BINS_PER_OCTAVE
+    ))
+    
+    # On prend le minimum entre votre souhait (84) et le maximum technique (souvent 81-83)
+    n_bins = min(Config.N_CQT_BINS, safe_max)
+    
     cqt = np.abs(librosa.cqt(
-        y=audio,
+        y=audio, 
         sr=sr,
         hop_length=Config.HOP_LENGTH,
-        fmin=librosa.note_to_hz("C1"),     # ~32.7 Hz
-        n_bins=Config.N_CQT_BINS,
+        fmin=fmin_hz,
+        n_bins=n_bins,
         bins_per_octave=Config.CQT_BINS_PER_OCTAVE,
     ))
+    
+    cqt_db = librosa.amplitude_to_db(cqt, ref=np.max)
+    
+    # PADDING : Si on a moins de 84 bins, on complète avec du silence (valeur min)
+    if cqt_db.shape[0] < Config.N_CQT_BINS:
+        diff = Config.N_CQT_BINS - cqt_db.shape[0]
+        pad  = np.full((diff, cqt_db.shape[1]), cqt_db.min(), dtype=np.float32)
+        cqt_db = np.concatenate([cqt_db, pad], axis=0)
     cqt_db = librosa.amplitude_to_db(cqt, ref=np.max)
     cqt_db = resize_time(cqt_db, Config.SPEC_TIME)
     return normalize_2d(cqt_db).astype(np.float32)
