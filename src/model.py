@@ -1,6 +1,6 @@
 """
 model.py — Architecture MR-AST complète
-  Entrée : Mel (1,128,313) + MFCC (1,120,313) + CQT (1,96,313)
+  Entrée : Mel (1,128,313) + MFCC (1,120,313) + CQT (1,84,313)
   Backbone : AST pré-entraîné (HuggingFace) + adaptateur CNN multi-branche
   Mécanisme : PAG-Attention (Pathology-Aware Gating)
   Sortie : logits (B, 4)
@@ -231,7 +231,7 @@ class MRAST(nn.Module):
     Pipeline :
         [Mel(1,128,313)]  → BranchCNN → (B,768,313)  ─┐
         [MFCC(1,120,313)] → BranchCNN → (B,768,313)  ─┤→ MultiRepFusion →
-        [CQT(1,96,313)]   → BranchCNN → (B,768,313)  ─┘
+        [CQT(1,84,313)]   → BranchCNN → (B,768,313)  ─┘
         (B,313,768) → Transformer Encoder → PAGAttention → AvgPool → MLP → (B,4)
     """
  
@@ -314,7 +314,7 @@ class MRAST(nn.Module):
         self,
         mel:  torch.Tensor,    # (B, 1, 128, 313)
         mfcc: torch.Tensor,    # (B, 1, 120, 313)
-        cqt:  torch.Tensor,    # (B, 1,  96, 313)
+        cqt:  torch.Tensor,    # (B, 1,  84, 313)
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """
         Retourne :
