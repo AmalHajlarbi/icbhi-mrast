@@ -30,7 +30,7 @@ class Config:
     N_MFCC       = 40
  
     # CQT (Constant-Q Transform)
-    N_CQT_BINS   = 84 #96
+    N_CQT_BINS   = 96
     CQT_BINS_PER_OCTAVE = 12
  
     # Target spectrogram width after resize (time axis)
