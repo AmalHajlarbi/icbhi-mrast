@@ -100,7 +100,7 @@ class Config:
 
     # ─── Misc ─────────────────────────────────────────────────────────────────
     DEVICE    = "cuda" if torch.cuda.is_available() else "cpu"
-    USE_AMP   = True
+    USE_AMP   = False 
     SAVE_BEST_BY = "recall"
 
     @classmethod
