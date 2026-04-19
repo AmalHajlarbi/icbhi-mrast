@@ -18,7 +18,12 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 import torch
 import torch.nn as nn
-from torch.cuda.amp import GradScaler, autocast
+try:
+    from torch.amp import GradScaler, autocast
+    _AMP_DEVICE = "cuda"
+except ImportError:
+    from torch.cuda.amp import GradScaler, autocast
+    _AMP_DEVICE = None
 from torch.utils.data import DataLoader
 
 from config import Config
@@ -106,8 +111,9 @@ def train_step(
     cqt   = feats["cqt"].to(device)
     y     = labels.to(device)
 
-    # ── ASAM Step 1 : forward + backward ──────────────────────────────────
-    with autocast(enabled=Config.USE_AMP):
+    # ── ASAM Step 1 : forward + backward pour calculer le gradient ────────
+    _ctx = autocast(_AMP_DEVICE, enabled=Config.USE_AMP) if _AMP_DEVICE else autocast(enabled=Config.USE_AMP)
+    with _ctx:
         logits, proto_sim = model(mel, mfcc, cqt)
         loss, breakdown   = criterion(logits, proto_sim, y)
         loss = loss / grad_accum
@@ -115,24 +121,31 @@ def train_step(
     scaler.scale(loss).backward()
 
     if (step_idx + 1) % grad_accum == 0:
+        # Unscale UNE SEULE FOIS avant clip + ascent
         scaler.unscale_(optimizer.optimizer)
         nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
 
+        # Ascent step ASAM : perturbe les poids
         optimizer.ascent_step()
 
         # ── ASAM Step 2 : forward au voisin perturbé ──────────────────────
-        with autocast(enabled=Config.USE_AMP):
+        # Important : on repart d'un scaler propre pour le 2e backward
+        # → on n'appelle PAS scaler.unscale_() une 2e fois
+        _ctx2 = autocast(_AMP_DEVICE, enabled=Config.USE_AMP) if _AMP_DEVICE else autocast(enabled=Config.USE_AMP)
+        with _ctx2:
             logits2, proto_sim2 = model(mel, mfcc, cqt)
             loss2, _            = criterion(logits2, proto_sim2, y)
             loss2 = loss2 / grad_accum
 
-        scaler.scale(loss2).backward()
-        scaler.unscale_(optimizer.optimizer)
+        # backward du step 2 sans scaler (gradients non scalés car poids perturbés)
+        loss2.backward()
         nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
 
-        scaler.step(optimizer.optimizer)
+        # Descent step : annule la perturbation + mise à jour réelle
+        optimizer.descent_step()
+
+        # Update scaler après le cycle complet
         scaler.update()
-        optimizer.zero_grad()
 
     return {k: v * grad_accum for k, v in breakdown.items()}
 
@@ -172,7 +185,8 @@ def train_epoch(
             mel  = feats["mel"].to(device)
             mfcc = feats["mfcc"].to(device)
             cqt  = feats["cqt"].to(device)
-            with autocast(enabled=Config.USE_AMP):
+            _ctx_inf = autocast(_AMP_DEVICE, enabled=Config.USE_AMP) if _AMP_DEVICE else autocast(enabled=Config.USE_AMP)
+            with _ctx_inf:
                 logits, _ = model(mel, mfcc, cqt)
             preds = torch.argmax(logits, dim=1).cpu().numpy()
             all_preds.extend(preds)
@@ -250,7 +264,7 @@ def train(
         T_max=max(1, epochs - Config.WARMUP_EPOCHS),
         eta_min=1e-7,
     )
-    scaler = GradScaler(enabled=Config.USE_AMP)
+    scaler = GradScaler(_AMP_DEVICE, enabled=Config.USE_AMP) if _AMP_DEVICE else GradScaler(enabled=Config.USE_AMP)
 
     start_epoch = 1
     best_recall = 0.0
