@@ -100,12 +100,11 @@ def train_step(model, batch, criterion, optimizer, scaler, device,
             loss2, _        = criterion(logits2, proto2, y)
             loss2           = loss2 / grad_accum
 
-        scaler.scale(loss2).backward()
+        loss2.backward()
         scaler.unscale_(optimizer.optimizer)
         nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
-        scaler.step(optimizer.optimizer)
+        optimizer.descent_step()
         scaler.update()
-        optimizer.zero_grad()
 
     return {k: v * grad_accum for k, v in bd.items()}
 
