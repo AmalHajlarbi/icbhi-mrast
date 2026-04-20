@@ -56,25 +56,25 @@ class Config:
     # ─── Training ─────────────────────────────────────────────────────────────
     SEED                = 42
     EPOCHS              = 20 #60
-    WARMUP_EPOCHS       = 3 #2    # On passe à 10 epochs pour que le modèle s'adapte aux bruits avant d'accélérer
-    EARLY_STOP_PATIENCE = 8        # v1=12 trop permissif
+    WARMUP_EPOCHS       = 5 #2    # On passe à 10 epochs pour que le modèle s'adapte aux bruits avant d'accélérer
+    EARLY_STOP_PATIENCE = 10        # v1=12 trop permissif
     BATCH_SIZE          = 8
-    GRAD_ACCUM          = 8 #4
+    GRAD_ACCUM          = 4  #4
     NUM_WORKERS         = 2
 
     # RÉDUCTION DU LR POUR ÉVITER LES 'nan'
-    LR_BASE     = 8e-6  #1e-5             # Divisé par 3 par rapport à ton run nan
-    LR_BACKBONE = 1e-6             # Un peu plus haut que 5e-7 pour que l'AST bouge enfin
-    LR_WARMUP   = 1e-7
-    WEIGHT_DECAY = 5e-4            # Augmenté pour lutter contre l'overfitting
+    LR_BASE     = 2e-5  #1e-5             # Divisé par 3 par rapport à ton run nan
+    LR_BACKBONE = 3e-6 #1e-6             # Un peu plus haut que 5e-7 pour que l'AST bouge enfin
+    LR_WARMUP   = 1e-6 #1e-7
+    WEIGHT_DECAY = 2e-4 #5e-4            # Augmenté pour lutter contre l'overfitting
 
     # ASAM STABILISÉ
-    RHO_ASAM    = 0.05 #0.15             # CRITIQUE: 0.5 était trop haut et a causé le nan
+    RHO_ASAM    = 0.15 #0.15             # CRITIQUE: 0.5 était trop haut et a causé le nan
     ETA_ASAM    = 0.01
 
     # ─── Loss v2.1 (Focus Recall) ─────────────────────────────────────────────
-    W_ASL        = 0.60            # Focus sur les classes difficiles
-    W_CBFL       = 0.40
+    W_ASL        = 0.70      #0.60      # Focus sur les classes difficiles
+    W_CBFL       = 0.30      #0.40
     W_PROTO      = 0.00
     W_SOFT_RECALL = 0.00
 
@@ -88,7 +88,7 @@ class Config:
 
     # ─── Curriculum ───────────────────────────────────────────────────────────
     # Commencer les exemples durs après le warmup
-    CURRICULUM_HARD_EPOCH = 100 #10
+    CURRICULUM_HARD_EPOCH = 10 #10
 
     # ─── Misc ─────────────────────────────────────────────────────────────────
     DEVICE  = "cuda" if torch.cuda.is_available() else "cpu"
