@@ -160,12 +160,12 @@ def train_epoch(
     scaler:    GradScaler,
     device:    torch.device,
     epoch:     int,
+    epochs:    int,
     logger,
 ) -> Dict[str, float]:
+    from tqdm import tqdm
     model.train()
 
-    # Initialiser running_loss avec toutes les clés possibles
-    # (soft_recall présent si RecallBoostLoss, absent si MRASTLoss original)
     running_loss: Dict[str, float] = {
         "total": 0.0, "asl": 0.0, "cbfl": 0.0, "proto": 0.0, "soft_recall": 0.0
     }
@@ -173,7 +173,15 @@ def train_epoch(
     all_labels: List[int] = []
     n_steps = len(loader)
 
-    for step_idx, (feats, labels) in enumerate(loader):
+    # Barre tqdm — visible pendant l'epoch, disparaît après (leave=False)
+    pbar = tqdm(
+        loader,
+        desc=f"Epoch {epoch}/{epochs}",
+        leave=False,
+        dynamic_ncols=True,
+    )
+
+    for step_idx, (feats, labels) in enumerate(pbar):
         breakdown = train_step(
             model, (feats, labels), criterion, optimizer,
             scaler, device, Config.GRAD_ACCUM, step_idx,
@@ -185,23 +193,19 @@ def train_epoch(
             mel  = feats["mel"].to(device)
             mfcc = feats["mfcc"].to(device)
             cqt  = feats["cqt"].to(device)
-            _ctx_inf = autocast(_AMP_DEVICE, enabled=Config.USE_AMP) if _AMP_DEVICE else autocast(enabled=Config.USE_AMP)
+            _ctx_inf = (autocast(_AMP_DEVICE, enabled=Config.USE_AMP)
+                        if _AMP_DEVICE else autocast(enabled=Config.USE_AMP))
             with _ctx_inf:
                 logits, _ = model(mel, mfcc, cqt)
             preds = torch.argmax(logits, dim=1).cpu().numpy()
             all_preds.extend(preds)
             all_labels.extend(labels.numpy())
 
-        # ── Log intermédiaire (20% des steps) — inclut soft_recall ───────
-        if (step_idx + 1) % max(1, n_steps // 5) == 0:
-            s = step_idx + 1
-            logger.info(
-                f"  Epoch {epoch} [{s}/{n_steps}] "
-                f"loss={running_loss['total']/s:.4f}  "
-                f"asl={running_loss['asl']/s:.4f}  "
-                f"soft_recall={running_loss['soft_recall']/s:.4f}  "
-                f"{gpu_mem_report()}"
-            )
+        # Mise à jour postfix tqdm avec la loss courante
+        avg_loss_so_far = running_loss["total"] / (step_idx + 1)
+        pbar.set_postfix({"Loss": f"{avg_loss_so_far:.3f}"})
+
+    pbar.close()
 
     from sklearn.metrics import recall_score
     tr_recall = recall_score(all_labels, all_preds,
@@ -290,6 +294,7 @@ def train(
     no_improve_cnt = 0
 
     # ── Boucle d'entraînement ─────────────────────────────────────────────
+    print("\n🚀Train begins")
     for epoch in range(start_epoch, epochs + 1):
         t0 = time.time()
 
@@ -307,20 +312,31 @@ def train(
 
         # ── Train epoch ───────────────────────────────────────────────────
         train_metrics = train_epoch(
-            model, train_loader, criterion, optimizer, scaler, device, epoch, logger
+            model, train_loader, criterion, optimizer, scaler, device, epoch, epochs, logger
         )
 
         # ── Validation ────────────────────────────────────────────────────
         val_metrics = evaluate(model, val_loader, device, thresholds=thresholds)
 
         elapsed = time.time() - t0
+
+        # ── Affichage style article ───────────────────────────────────────
+        se    = val_metrics["macro_recall"]
+        sp    = val_metrics["specificity"]
+        score = val_metrics["icbhi_score"]
+        avg_loss_val = train_metrics["total"]
+        print(
+            f"Epoch {epoch}: "
+            f"Avg Loss={avg_loss_val:.4f} | "
+            f"Score={score:.4f} "
+            f"(Se={se:.2f}, Sp={sp:.2f})"
+        )
+        # Log fichier complet (pour train.log)
         logger.info(
-            f"[Epoch {epoch:03d}/{epochs}] "
-            f"Loss={train_metrics['total']:.4f} | "
+            f"Epoch {epoch:03d}/{epochs} | "
+            f"Loss={avg_loss_val:.4f} | "
+            f"Score={score:.4f} (Se={se:.2f}, Sp={sp:.2f}) | "
             f"SoftRecall={train_metrics.get('soft_recall', 0.0):.4f} | "
-            f"Train-Recall={train_metrics['macro_recall']:.4f} | "
-            f"Val-Recall={val_metrics['macro_recall']:.4f} | "
-            f"Val-ICBHI={val_metrics['icbhi_score']:.4f} | "
             f"LR={base_opt.param_groups[0]['lr']:.2e} | "
             f"t={elapsed:.0f}s"
         )
@@ -328,7 +344,7 @@ def train(
         # ── Sauvegarde best recall ────────────────────────────────────────
         if val_metrics["macro_recall"] > best_recall:
             best_recall    = val_metrics["macro_recall"]
-            no_improve_cnt = 0   # reset early stopping
+            no_improve_cnt = 0
             save_checkpoint(
                 {
                     "model_state": model.state_dict(),
@@ -338,13 +354,11 @@ def train(
                 },
                 os.path.join(output_dir, "best_recall.pth"),
             )
+            print(f"    --> 💾 Last best Saved ({score:.4f})")
             logger.info(f"  ✓ Best recall: {best_recall:.4f} — saved")
         else:
             no_improve_cnt += 1
-            logger.info(
-                f"  → Pas d'amélioration recall "
-                f"({no_improve_cnt}/{PATIENCE})"
-            )
+            logger.info(f"  → Pas d'amélioration recall ({no_improve_cnt}/{PATIENCE})")
 
         # ── Sauvegarde best ICBHI ─────────────────────────────────────────
         if val_metrics["icbhi_score"] > best_icbhi:
@@ -361,10 +375,9 @@ def train(
 
         # ── Early stopping ────────────────────────────────────────────────
         if no_improve_cnt >= PATIENCE:
-            logger.info(
-                f"\n⛔ Early stopping à l'epoch {epoch} "
-                f"(patience={PATIENCE}, best_recall={best_recall:.4f})"
-            )
+            print(f"\n⛔ Early stopping epoch {epoch} "
+                  f"(patience={PATIENCE}, best={best_recall:.4f})")
+            logger.info(f"Early stopping à l'epoch {epoch}")
             break
 
         # ── Historique ────────────────────────────────────────────────────
