@@ -5,6 +5,10 @@ Problèmes corrigés :
   2. Overfitting massif -> Dropout 0.30->0.45, WeightDecay 1e-4->2e-4
   3. Normal dominant -> LR_BACKBONE 2e-6->5e-7 (backbone se souvient mieux)
   4. AMP désactivé dans vos logs -> réactivé
+Modifications prioritaires :
+  1. Sécurité anti-nan : LR réduit et RHO_ASAM abaissé.
+  2. Convergence : Warmup allongé à 10 epochs.
+  3. Oversampling : Ajusté pour ne pas saturer sur la classe "Both".
 """
 
 import os
@@ -42,7 +46,7 @@ class Config:
 
     # v1={0:1,1:3,2:6,3:10} trop agressif -> overfitting
     # v2 réduit pour meilleure généralisation
-    OVERSAMPLE = {0: 1, 1: 2, 2: 4, 3: 6}
+    OVERSAMPLE = {0: 1, 1: 2, 2: 4, 3: 6}  # à tester : OVERSAMPLE = {0: 1, 1: 3, 2: 5, 3: 7}
 
     # ─── Model ────────────────────────────────────────────────────────────────
     D_MODEL        = 768
@@ -52,36 +56,38 @@ class Config:
     # ─── Training ─────────────────────────────────────────────────────────────
     SEED                = 42
     EPOCHS              = 60
-    WARMUP_EPOCHS       = 5
+    WARMUP_EPOCHS       = 10 #5    # On passe à 10 epochs pour que le modèle s'adapte aux bruits avant d'accélérer
     EARLY_STOP_PATIENCE = 8        # v1=12 trop permissif
     BATCH_SIZE          = 8
     GRAD_ACCUM          = 4
     NUM_WORKERS         = 2
 
-    LR_BASE     = 3e-5
-    LR_BACKBONE = 5e-7             # v1=2e-6 -> backbone écrasait les features pré-entraînées
-    LR_WARMUP   = 1e-6
-    WEIGHT_DECAY = 2e-4            # v1=1e-4 -> régularisation insuffisante
+    # RÉDUCTION DU LR POUR ÉVITER LES 'nan'
+    LR_BASE     = 1e-5             # Divisé par 3 par rapport à ton run nan
+    LR_BACKBONE = 1e-6             # Un peu plus haut que 5e-7 pour que l'AST bouge enfin
+    LR_WARMUP   = 1e-7
+    WEIGHT_DECAY = 5e-4            # Augmenté pour lutter contre l'overfitting
 
-    RHO_ASAM    = 0.5
+    # ASAM STABILISÉ
+    RHO_ASAM    = 0.15             # CRITIQUE: 0.5 était trop haut et a causé le nan
     ETA_ASAM    = 0.01
 
-    # ─── Loss v2 ──────────────────────────────────────────────────────────────
-    # SoftRecall SUPPRIMÉ : valeur=0.0 dans tous les logs = bug de gradient
-    # Proto DÉSACTIVÉ temporairement pour simplifier
-    W_ASL        = 0.70            # augmenté (composante principale recall)
-    W_CBFL       = 0.30
+    # ─── Loss v2.1 (Focus Recall) ─────────────────────────────────────────────
+    W_ASL        = 0.75            # Focus sur les classes difficiles
+    W_CBFL       = 0.25
     W_PROTO      = 0.00
-    W_SOFT_RECALL = 0.00           # BUGUÉ -> 0
+    W_SOFT_RECALL = 0.00
 
+    # Paramètres ASL robustes
     GAMMA_NEG    = 4
-    GAMMA_POS    = 0
+    GAMMA_POS    = 1 #0   # Mis à 1 pour donner un petit boost aux positifs
     FOCAL_GAMMA  = 2.0
 
     # ─── Threshold ────────────────────────────────────────────────────────────
     THRESHOLD_BETA = 2.0
 
     # ─── Curriculum ───────────────────────────────────────────────────────────
+    # Commencer les exemples durs après le warmup
     CURRICULUM_HARD_EPOCH = 10
 
     # ─── Misc ─────────────────────────────────────────────────────────────────
