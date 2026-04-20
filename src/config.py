@@ -46,17 +46,17 @@ class Config:
 
     # v1={0:1,1:3,2:6,3:10} trop agressif -> overfitting
     # v2 réduit pour meilleure généralisation
-    OVERSAMPLE = {0: 1, 1: 2, 2: 4, 3: 6}  # à tester : OVERSAMPLE = {0: 1, 1: 3, 2: 5, 3: 7}
+    OVERSAMPLE = {0: 1, 1: 2, 1.2: 1.5, 3: 2}  # à tester : OVERSAMPLE = {0: 1, 1: 3, 2: 5, 3: 7}
 
     # ─── Model ────────────────────────────────────────────────────────────────
     D_MODEL        = 768
-    DROPOUT        = 0.45          # v1=0.30 -> overfitting massif observé
+    DROPOUT        = 0.40         # v1=0.30 -> overfitting massif observé
     AST_PRETRAINED = "MIT/ast-finetuned-audioset-10-10-0.4593"
 
     # ─── Training ─────────────────────────────────────────────────────────────
     SEED                = 42
     EPOCHS              = 20 #60
-    WARMUP_EPOCHS       = 3 #5    # On passe à 10 epochs pour que le modèle s'adapte aux bruits avant d'accélérer
+    WARMUP_EPOCHS       = 2 #5    # On passe à 10 epochs pour que le modèle s'adapte aux bruits avant d'accélérer
     EARLY_STOP_PATIENCE = 8        # v1=12 trop permissif
     BATCH_SIZE          = 8
     GRAD_ACCUM          = 4
@@ -73,8 +73,8 @@ class Config:
     ETA_ASAM    = 0.01
 
     # ─── Loss v2.1 (Focus Recall) ─────────────────────────────────────────────
-    W_ASL        = 0.75            # Focus sur les classes difficiles
-    W_CBFL       = 0.25
+    W_ASL        = 0.60            # Focus sur les classes difficiles
+    W_CBFL       = 0.40
     W_PROTO      = 0.00
     W_SOFT_RECALL = 0.00
 
