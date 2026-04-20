@@ -46,17 +46,17 @@ class Config:
 
     # v1={0:1,1:3,2:6,3:10} trop agressif -> overfitting
     # v2 réduit pour meilleure généralisation
-    OVERSAMPLE = None    # {0: 1, 1: 1, 2: 2, 3: 2}  # à tester : OVERSAMPLE = {0: 1, 1: 3, 2: 5, 3: 7}
+    OVERSAMPLE = {0: 1, 1: 2, 2: 4, 3: 6}  # à tester : OVERSAMPLE = {0: 1, 1: 3, 2: 5, 3: 7}
 
     # ─── Model ────────────────────────────────────────────────────────────────
     D_MODEL        = 768
-    DROPOUT        = 0.40         # v1=0.30 -> overfitting massif observé
+    DROPOUT        =  0.45 #0.40         # v1=0.30 -> overfitting massif observé
     AST_PRETRAINED = "MIT/ast-finetuned-audioset-10-10-0.4593"
 
     # ─── Training ─────────────────────────────────────────────────────────────
     SEED                = 42
-    EPOCHS              = 20 #60
-    WARMUP_EPOCHS       = 3 #2    # On passe à 10 epochs pour que le modèle s'adapte aux bruits avant d'accélérer
+    EPOCHS              = 30 #60
+    WARMUP_EPOCHS       = 5 #2    # On passe à 10 epochs pour que le modèle s'adapte aux bruits avant d'accélérer
     EARLY_STOP_PATIENCE = 10        # v1=12 trop permissif
     BATCH_SIZE          = 8
     GRAD_ACCUM          = 4  #4
@@ -64,14 +64,16 @@ class Config:
 
     # RÉDUCTION DU LR POUR ÉVITER LES 'nan'
     LR_BASE     = 1e-5  #1e-5             # Divisé par 3 par rapport à ton run nan
-    LR_BACKBONE = 2e-6 #1e-6             # Un peu plus haut que 5e-7 pour que l'AST bouge enfin
+    LR_BACKBONE = 3e-6 #1e-6             # Un peu plus haut que 5e-7 pour que l'AST bouge enfin
     LR_WARMUP   = 1e-6 #1e-7
     WEIGHT_DECAY = 4e-4 #5e-4            # Augmenté pour lutter contre l'overfitting
 
     # ASAM STABILISÉ
     RHO_ASAM    = 0.05 #0.15             # CRITIQUE: 0.5 était trop haut et a causé le nan
     ETA_ASAM    = 0.01
-
+  
+    USE_ASAM  = False 
+  
     # ─── Loss v2.1 (Focus Recall) ─────────────────────────────────────────────
     W_ASL        = 0.60      #0.60      # Focus sur les classes difficiles
     W_CBFL       = 0.40      #0.40
