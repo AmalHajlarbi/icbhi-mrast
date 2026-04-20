@@ -290,7 +290,7 @@ def train(
                     f"best_recall={best_recall:.4f})")
 
     # ── Early stopping ────────────────────────────────────────────────────
-    PATIENCE       = 12
+    PATIENCE       = 8
     no_improve_cnt = 0
 
     # ── Boucle d'entraînement ─────────────────────────────────────────────
@@ -354,8 +354,8 @@ def train(
                 },
                 os.path.join(output_dir, "best_recall.pth"),
             )
-            print(f"    --> 💾 Last best Saved ({score:.4f})")
             logger.info(f"  ✓ Best recall: {best_recall:.4f} — saved")
+            print(f"    --> 💾 Last best Saved ({best_recall:.4f})")
         else:
             no_improve_cnt += 1
             logger.info(f"  → Pas d'amélioration recall ({no_improve_cnt}/{PATIENCE})")
