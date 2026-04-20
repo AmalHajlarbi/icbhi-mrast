@@ -55,7 +55,7 @@ class Config:
 
     # ─── Training ─────────────────────────────────────────────────────────────
     SEED                = 42
-    EPOCHS              = 60
+    EPOCHS              = 20 #60
     WARMUP_EPOCHS       = 10 #5    # On passe à 10 epochs pour que le modèle s'adapte aux bruits avant d'accélérer
     EARLY_STOP_PATIENCE = 8        # v1=12 trop permissif
     BATCH_SIZE          = 8
