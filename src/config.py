@@ -56,20 +56,20 @@ class Config:
     # ─── Training ─────────────────────────────────────────────────────────────
     SEED                = 42
     EPOCHS              = 20 #60
-    WARMUP_EPOCHS       = 2 #5    # On passe à 10 epochs pour que le modèle s'adapte aux bruits avant d'accélérer
+    WARMUP_EPOCHS       = 3 #2    # On passe à 10 epochs pour que le modèle s'adapte aux bruits avant d'accélérer
     EARLY_STOP_PATIENCE = 8        # v1=12 trop permissif
     BATCH_SIZE          = 8
-    GRAD_ACCUM          = 4
+    GRAD_ACCUM          = 8 #4
     NUM_WORKERS         = 2
 
     # RÉDUCTION DU LR POUR ÉVITER LES 'nan'
-    LR_BASE     = 1e-5             # Divisé par 3 par rapport à ton run nan
+    LR_BASE     = 8e-6  #1e-5             # Divisé par 3 par rapport à ton run nan
     LR_BACKBONE = 1e-6             # Un peu plus haut que 5e-7 pour que l'AST bouge enfin
     LR_WARMUP   = 1e-7
     WEIGHT_DECAY = 5e-4            # Augmenté pour lutter contre l'overfitting
 
     # ASAM STABILISÉ
-    RHO_ASAM    = 0.15             # CRITIQUE: 0.5 était trop haut et a causé le nan
+    RHO_ASAM    = 0.05 #0.15             # CRITIQUE: 0.5 était trop haut et a causé le nan
     ETA_ASAM    = 0.01
 
     # ─── Loss v2.1 (Focus Recall) ─────────────────────────────────────────────
@@ -80,7 +80,7 @@ class Config:
 
     # Paramètres ASL robustes
     GAMMA_NEG    = 4
-    GAMMA_POS    = 1 #0   # Mis à 1 pour donner un petit boost aux positifs
+    GAMMA_POS    = 1    # Mis à 1 pour donner un petit boost aux positifs
     FOCAL_GAMMA  = 2.0
 
     # ─── Threshold ────────────────────────────────────────────────────────────
@@ -88,7 +88,7 @@ class Config:
 
     # ─── Curriculum ───────────────────────────────────────────────────────────
     # Commencer les exemples durs après le warmup
-    CURRICULUM_HARD_EPOCH = 10
+    CURRICULUM_HARD_EPOCH = 100 #10
 
     # ─── Misc ─────────────────────────────────────────────────────────────────
     DEVICE  = "cuda" if torch.cuda.is_available() else "cpu"
