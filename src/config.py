@@ -46,7 +46,7 @@ class Config:
 
     # v1={0:1,1:3,2:6,3:10} trop agressif -> overfitting
     # v2 réduit pour meilleure généralisation
-    OVERSAMPLE = {0: 1, 1: 2, 1.2: 1.5, 3: 2}  # à tester : OVERSAMPLE = {0: 1, 1: 3, 2: 5, 3: 7}
+    OVERSAMPLE = {0: 1, 1: 1.2, 2: 1.5, 3: 2.0}  # à tester : OVERSAMPLE = {0: 1, 1: 3, 2: 5, 3: 7}
 
     # ─── Model ────────────────────────────────────────────────────────────────
     D_MODEL        = 768
