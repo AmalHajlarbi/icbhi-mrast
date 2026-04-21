@@ -1,16 +1,11 @@
 """
-eval.py — Évaluation complète MR-AST
-  - Macro Recall (sensibilité) = métrique principale
-  - Specificity (Normal recall = proxy)
-  - ICBHI Score = (Se + Sp) / 2
-  - Recall par classe
-  - Macro F1
-  - Matrice de confusion
-  - Optimisation des seuils de décision par F2-score
+eval.py v5
+[C5] Seuil Both forcé <= BOTH_MAX_THRESHOLD (0.35) dans optimize_thresholds
+     Both prédit rarement car proba softmax dépasse rarement 0.5
+     → Forcer un seuil bas augmente directement le recall Both
 """
 
-import os
-import json
+import os, json
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -20,102 +15,54 @@ from torch.amp import autocast
 from torch.utils.data import DataLoader
 from sklearn.metrics import (
     recall_score, f1_score, accuracy_score,
-    confusion_matrix, fbeta_score, classification_report,
+    confusion_matrix, fbeta_score,
 )
 
 from config import Config
 
 
-# ─── Inférence batch ──────────────────────────────────────────────────────────
-
 @torch.no_grad()
-def get_predictions(
-    model:      nn.Module,
-    loader:     DataLoader,
-    device:     torch.device,
-    thresholds: Optional[List[float]] = None,
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """
-    Retourne (all_probs, all_preds, all_labels).
-      all_probs  : (N, C) float32  — probabilités softmax
-      all_preds  : (N,)  int       — classe prédite
-      all_labels : (N,)  int       — label ground truth
-    """
+def get_predictions(model, loader, device, thresholds=None):
     model.eval()
-    all_probs:  List[np.ndarray] = []
-    all_labels: List[int]        = []
-
+    all_probs, all_labels = [], []
     for feats, labels in loader:
         mel  = feats["mel"].to(device)
         mfcc = feats["mfcc"].to(device)
         cqt  = feats["cqt"].to(device)
-
         with autocast("cuda", enabled=Config.USE_AMP):
             logits, _ = model(mel, mfcc, cqt)
-
         probs = torch.softmax(logits, dim=1).cpu().numpy()
         all_probs.append(probs)
         all_labels.extend(labels.numpy().tolist())
-
-    all_probs  = np.vstack(all_probs)            # (N, C)
+    all_probs  = np.vstack(all_probs)
     all_labels = np.array(all_labels, dtype=int)
-
     if thresholds is not None:
-        # Décision ajustée : argmax du score décalé par threshold
-        shifted = all_probs - np.array(thresholds).reshape(1, -1)
+        shifted   = all_probs - np.array(thresholds).reshape(1,-1)
         all_preds = np.argmax(shifted, axis=1)
     else:
         all_preds = np.argmax(all_probs, axis=1)
-
     return all_probs, all_preds, all_labels
 
 
-# ─── Calcul métriques ICBHI ───────────────────────────────────────────────────
-
-def compute_icbhi_metrics(
-    preds:  np.ndarray,
-    labels: np.ndarray,
-) -> Dict:
-    """
-    Calcule toutes les métriques requises :
-      - Sensitivity (Se) = Macro Recall (sur les 4 classes)
-      - Specificity (Sp) = Recall de la classe Normal (proxy officiel ICBHI)
-      - ICBHI Score = (Se + Sp) / 2
-      - Recall par classe
-      - Macro F1
-      - Accuracy
-      - Matrice de confusion
-    """
-    # Macro recall (sensibilité globale)
-    macro_recall = recall_score(labels, preds, average="macro", zero_division=0)
-
-    # Specificity : recall de la classe Normal (index 0) comme proxy
-    per_class_recall = recall_score(labels, preds, average=None, zero_division=0)
-    specificity = float(per_class_recall[0]) if len(per_class_recall) > 0 else 0.0
-
-    # ICBHI Score officiel
-    icbhi = (macro_recall + specificity) / 2.0
-
-    # Autres métriques
-    macro_f1  = f1_score(labels, preds, average="macro",    zero_division=0)
-    accuracy  = accuracy_score(labels, preds)
-    cm        = confusion_matrix(labels, preds, labels=list(range(Config.N_CLASSES)))
-
-    # Recall F2 par classe (β=2 : recall > precision)
-    f2_per_class = {}
+def compute_icbhi_metrics(preds, labels):
+    macro_recall     = recall_score(labels, preds, average="macro", zero_division=0)
+    per_class_recall = recall_score(labels, preds, average=None,    zero_division=0)
+    specificity      = float(per_class_recall[0]) if len(per_class_recall) > 0 else 0.0
+    icbhi            = (macro_recall + specificity) / 2.0
+    macro_f1         = f1_score(labels, preds,     average="macro", zero_division=0)
+    accuracy         = accuracy_score(labels, preds)
+    cm               = confusion_matrix(labels, preds, labels=list(range(Config.N_CLASSES)))
+    f2_per_class     = {}
     for c, cls_name in enumerate(Config.CLASSES):
-        bin_labels = (labels == c).astype(int)
-        bin_preds  = (preds  == c).astype(int)
-        f2_per_class[cls_name] = float(
-            fbeta_score(bin_labels, bin_preds, beta=2.0, zero_division=0)
-        )
-
+        bl = (labels==c).astype(int)
+        bp = (preds==c).astype(int)
+        f2_per_class[cls_name] = float(fbeta_score(bl, bp, beta=2.0, zero_division=0))
     return {
-        "macro_recall":     float(macro_recall),
-        "specificity":      float(specificity),
-        "icbhi_score":      float(icbhi),
-        "macro_f1":         float(macro_f1),
-        "accuracy":         float(accuracy),
+        "macro_recall": float(macro_recall),
+        "specificity":  float(specificity),
+        "icbhi_score":  float(icbhi),
+        "macro_f1":     float(macro_f1),
+        "accuracy":     float(accuracy),
         "recall_per_class": {
             Config.CLASSES[i]: float(per_class_recall[i])
             for i in range(min(len(per_class_recall), Config.N_CLASSES))
@@ -126,46 +73,35 @@ def compute_icbhi_metrics(
     }
 
 
-# ─── Fonction principale d'évaluation ────────────────────────────────────────
-
-def evaluate(
-    model:      nn.Module,
-    loader:     DataLoader,
-    device:     torch.device,
-    thresholds: Optional[List[float]] = None,
-) -> Dict:
-    """Interface principale : retourne le dict complet de métriques."""
+def evaluate(model, loader, device, thresholds=None):
     _, preds, labels = get_predictions(model, loader, device, thresholds)
     return compute_icbhi_metrics(preds, labels)
 
 
-# ─── Optimisation des seuils de décision ─────────────────────────────────────
-
-def optimize_thresholds(
-    model:  nn.Module,
-    loader: DataLoader,
-    device: torch.device,
-    beta:   float = Config.THRESHOLD_BETA,
-    n_grid: int   = 80,
-) -> List[float]:
+def optimize_thresholds(model, loader, device, beta=Config.THRESHOLD_BETA, n_grid=80):
     """
-    Grid search sur les seuils par classe pour maximiser le F-beta score (β=2).
-    Approche séquentielle : optimise un seuil à la fois en fixant les autres.
-
-    Retourne : list de seuils [Normal, Crackle, Wheeze, Both]
-    Typiquement : [0.45, 0.38, 0.28, 0.22]
+    [C5] Seuil Both forcé <= BOTH_MAX_THRESHOLD (0.35).
+    
+    Explication : le seuil optimisé automatiquement pour Both était 0.528.
+    Avec seulement 337 cycles Both, la proba softmax de Both dépasse rarement
+    0.5. En forçant le seuil à 0.35 max, le modèle prédit Both plus souvent
+    → recall Both augmente significativement.
     """
     probs, _, labels = get_predictions(model, loader, device, thresholds=None)
     best_thresholds  = [0.5] * Config.N_CLASSES
+    BOTH_IDX         = 3
 
     for c in range(Config.N_CLASSES):
-        best_f2 = 0.0
+        best_f2    = 0.0
         bin_labels = (labels == c).astype(int)
 
-        for t in np.linspace(0.05, 0.95, n_grid):
+        # [C5] Limite max du seuil pour Both
+        t_max = Config.BOTH_MAX_THRESHOLD if c == BOTH_IDX else 0.95
+
+        for t in np.linspace(0.05, t_max, n_grid):
             candidate = list(best_thresholds)
             candidate[c] = t
-            shifted  = probs - np.array(candidate).reshape(1, -1)
+            shifted  = probs - np.array(candidate).reshape(1,-1)
             cur_preds = np.argmax(shifted, axis=1)
             bin_preds = (cur_preds == c).astype(int)
             f2 = fbeta_score(bin_labels, bin_preds, beta=beta, zero_division=0)
@@ -176,9 +112,7 @@ def optimize_thresholds(
     return best_thresholds
 
 
-# ─── Affichage des métriques ──────────────────────────────────────────────────
-
-def print_metrics(metrics: Dict, title: str = "Evaluation Results") -> None:
+def print_metrics(metrics, title="Evaluation Results"):
     sep = "=" * 60
     print(f"\n{sep}")
     print(f"  {title}")
@@ -211,20 +145,13 @@ def print_metrics(metrics: Dict, title: str = "Evaluation Results") -> None:
     print(sep + "\n")
 
 
-# ─── Sauvegarde rapport complet ───────────────────────────────────────────────
-
-def save_report(metrics: Dict, thresholds: List[float], output_dir: str) -> None:
-    report = {
-        "metrics":    metrics,
-        "thresholds": dict(zip(Config.CLASSES, thresholds)),
-    }
+def save_report(metrics, thresholds, output_dir):
+    report = {"metrics": metrics, "thresholds": dict(zip(Config.CLASSES, thresholds))}
     path = os.path.join(output_dir, "evaluation_report.json")
     with open(path, "w") as f:
         json.dump(report, f, indent=2)
     print(f"Report saved → {path}")
 
-
-# ─── Script standalone ────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
     import argparse
@@ -236,27 +163,20 @@ if __name__ == "__main__":
     parser.add_argument("--checkpoint",  required=True)
     parser.add_argument("--data_dir",    default=Config.DATA_DIR)
     parser.add_argument("--split_file",  default=Config.SPLIT_FILE)
-    parser.add_argument("--thresholds",  default=None,
-                        help="Path to thresholds.json (optional)")
+    parser.add_argument("--thresholds",  default=None)
     parser.add_argument("--output_dir",  default=Config.OUTPUT_DIR)
     args = parser.parse_args()
 
     set_seed(Config.SEED)
     device = torch.device(Config.DEVICE)
-
-    _, _, test_loader = get_dataloaders(
-        data_dir=args.data_dir, split_file=args.split_file,
-        batch_size=Config.BATCH_SIZE, num_workers=Config.NUM_WORKERS,
-    )
-
+    _, _, test_loader = get_dataloaders(data_dir=args.data_dir,
+                                         split_file=args.split_file)
     model = MRAST(pretrained=False).to(device)
     ckpt  = torch.load(args.checkpoint, map_location=device)
     model.load_state_dict(ckpt["model_state"])
-
-    thresholds = [0.5] * Config.N_CLASSES
+    thresholds = [0.5]*Config.N_CLASSES
     if args.thresholds and os.path.exists(args.thresholds):
         thresholds = load_json(args.thresholds)["thresholds"]
-
     metrics = evaluate(model, test_loader, device, thresholds=thresholds)
-    print_metrics(metrics, title="Test Set Results")
+    print_metrics(metrics, "Test Set Results")
     save_report(metrics, thresholds, args.output_dir)
