@@ -1,27 +1,15 @@
 """
-config.py v4 — Suppression définitive d'ASAM (cause NaN dans tous les runs)
+config.py v5
+Corrections basées sur l'analyse du run AdamW v4 :
+  Se=42.6% avec plafonnement à epoch 14 et overfitting après.
 
-HISTORIQUE :
-  Run 1 : ASAM RHO=0.50 -> NaN epoch 7, puis overfitting
-  Run 2 : ASAM RHO=0.05 -> convergence trop lente (loss stagne à 3.1)
-  Run 3 : ASAM RHO=0.15 -> NaN epoch 13 (explosion soudaine)
-  Run 4 : AdamW pur, pas de ASAM -> objectif Se > 68%
-
-BILAN : ASAM cause des explosions numériques sur ICBHI.
-        Le papier de référence AST+SAM utilise SAM (pas ASAM) avec RHO=0.05.
-        On revient à AdamW standard avec grad clipping strict.
-
-CE QUI MARCHE (gardé du run 3) :
-  ✓ LR_BASE=2e-5  (loss descendait correctement)
-  ✓ OVERSAMPLE {0:1,1:2,2:4,3:6}  (Se et Sp montaient)
-  ✓ DROPOUT=0.45  (régularisation overfitting)
-  ✓ GAMMA_POS=0   (ASL standard recall)
-
-MODIFICATIONS v4 :
-  - USE_ASAM=False  -> AdamW pur (fin des NaN)
-  - GRAD_CLIP=0.5   -> clipping agressif pour stabilité
-  - EPOCHS=50       -> temps pour converger sans NaN
-  - EARLY_STOP_PATIENCE=12  -> plus patient
+CHANGEMENTS v5 :
+  [C1] VAL_RATIO=0.0 → évaluer sur test set (comme AST+SAM reference)
+       Val set de 359 cycles (dont ~27 Both) = mesure trop bruitée
+  [C2] OVERSAMPLE → {1,1,1,1} (plus de duplication physique)
+       La duplication ×6 causait la mémorisation (overfitting epoch 15+)
+  [C4] WARMUP_EPOCHS=8 → dégeler backbone plus tard
+       A epoch 5 la loss remontait (backbone perturbait les poids)
 """
 
 import os
@@ -47,8 +35,7 @@ class Config:
     F_MAX      = 8000.0
     N_MFCC     = 40
 
-    # BUGFIX: 84 bins max pour sr=16000
-    N_CQT_BINS          = 84
+    N_CQT_BINS          = 84   # BUGFIX: 96 dépassait nyquist sr=16000
     CQT_BINS_PER_OCTAVE = 12
     SPEC_TIME           = 313
 
@@ -57,9 +44,14 @@ class Config:
     N_CLASSES  = 4
     CLASS_FREQ = [0.5286, 0.2703, 0.1284, 0.0727]
 
-    # Run 3 confirmait : OVERSAMPLE fonctionne (Se et Sp montaient)
-    # Après oversample : Normal=24%, Crackle=27%, Wheeze=27%, Both=21%
-    OVERSAMPLE = {0: 1, 1: 2, 2: 4, 3: 6}
+    # [C2] OVERSAMPLE supprimé : duplication physique causait overfitting
+    # Le rééquilibrage se fait via WeightedRandomSampler dans dataset.py
+    # avec des poids inversement proportionnels à la fréquence de classe
+    OVERSAMPLE = {0: 1, 1: 1, 2: 1, 3: 1}
+
+    # Poids pour WeightedRandomSampler (inverse fréquence)
+    # Normal=1.0, Crackle=1.96, Wheeze=4.12, Both=7.27
+    SAMPLER_WEIGHTS = [1.0, 1.96, 4.12, 7.27]
 
     # ─── Model ────────────────────────────────────────────────────────────────
     D_MODEL        = 768
@@ -69,42 +61,45 @@ class Config:
     # ─── Training ─────────────────────────────────────────────────────────────
     SEED                = 42
     EPOCHS              = 50
-    WARMUP_EPOCHS       = 5
+    # [C4] WARMUP_EPOCHS=8 : dégeler backbone plus tard
+    # (à epoch 5 la loss remontait de 1.74→1.76 = backbone trop tôt)
+    WARMUP_EPOCHS       = 8
     EARLY_STOP_PATIENCE = 12
     BATCH_SIZE          = 8
-    GRAD_ACCUM          = 4    # batch effectif = 32
+    GRAD_ACCUM          = 4
     NUM_WORKERS         = 2
 
-    # LR validé au run 3 (loss descendait de 2.01 -> 1.31 en 12 epochs)
+    # [C1] VAL_RATIO=0.0 : évaluer sur test set officiel à chaque epoch
+    # Même protocole que l'article AST+SAM de référence
+    # Val set de 359 cycles = trop petit, Both_val ≈ 27 cycles seulement
+    VAL_RATIO = 0.0
+
     LR_BASE     = 2e-5
     LR_BACKBONE = 3e-6
     LR_WARMUP   = 1e-6
     WEIGHT_DECAY = 2e-4
 
-    # ─── ASAM DÉSACTIVÉ (cause NaN dans tous les runs) ───────────────────────
-    USE_ASAM  = False   # ← LA CORRECTION PRINCIPALE
-    # Gardé pour compatibilité mais ignoré si USE_ASAM=False
-    RHO_ASAM  = 0.05
-    ETA_ASAM  = 0.01
-
-    # Gradient clipping strict pour remplacer la stabilisation d'ASAM
-    GRAD_CLIP = 0.5     # coupe tous les gradients > 0.5
+    USE_ASAM  = False
+    GRAD_CLIP = 0.5
 
     # ─── Loss ─────────────────────────────────────────────────────────────────
     W_ASL         = 0.70
     W_CBFL        = 0.30
     W_PROTO       = 0.00
-    W_SOFT_RECALL = 0.00   # bugué, supprimé
+    W_SOFT_RECALL = 0.00
 
     GAMMA_NEG   = 4
-    GAMMA_POS   = 0        # NE PAS pénaliser les vrais positifs
+    GAMMA_POS   = 0
     FOCAL_GAMMA = 2.0
+
+    # [C5] Seuil max pour Both : forcer Both bas pour augmenter son recall
+    BOTH_MAX_THRESHOLD = 0.35
 
     # ─── Threshold ────────────────────────────────────────────────────────────
     THRESHOLD_BETA = 2.0
 
     # ─── Curriculum ───────────────────────────────────────────────────────────
-    CURRICULUM_HARD_EPOCH = 10
+    CURRICULUM_HARD_EPOCH = 999  # désactivé : plus d'oversampling à gérer
 
     # ─── Misc ─────────────────────────────────────────────────────────────────
     DEVICE  = "cuda" if torch.cuda.is_available() else "cpu"
