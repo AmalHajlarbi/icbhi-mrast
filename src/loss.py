@@ -1,17 +1,26 @@
 """
-loss.py — RecallBoostLoss : ASL + CBFL + PrototypeLoss + SoftRecallLoss
-MRASTLoss = alias backward-compatible pour train.py
+loss.py — Fonctions de perte orientées recall + gestion du déséquilibre
 
-FIXES vs version précédente :
-  - SoftRecallLoss : remplace la boucle for + torch.tensor(0.0) par
-    une implémentation 100% vectorisée → gradient correct, soft_recall > 0
-  - RecallBoostLoss : renormalisation des poids corrigée
+Changement principal vs version initiale :
+  RecallBoostLoss remplace MRASTLoss comme wrapper.
+  Ajoute une pénalité explicite sur les faux négatifs par classe minoritaire
+  via un terme de recall supervisé différentiable (soft recall loss).
+
+Composantes :
+  1. AsymmetricLoss (ASL)          : γ⁺=0, γ⁻=6 → down-weight négatifs faciles
+  2. ClassBalancedFocalLoss (CBFL) : poids CB + focal focusing
+  3. PrototypeLoss                 : regularisation espace prototypes PAG
+  4. SoftRecallLoss      [NOUVEAU] : pénalise directement les faux négatifs
+  5. RecallBoostLoss               : combinaison des 4 composantes
 """
 
+import math
+from typing import Dict, Tuple
+
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from typing import Dict, Tuple
 
 from config import Config
 
@@ -20,13 +29,12 @@ from config import Config
 
 class AsymmetricLoss(nn.Module):
     """
-    ASL (Ridnik et al., ICCV 2021).
-    γ⁻=6 : downweight agressif des négatifs faciles → recall élevé.
+    ASL (Ridnik et al., ICCV 2021) — γ⁻=6 pour downweight encore plus agressif.
     """
 
     def __init__(
         self,
-        gamma_neg: float = Config.GAMMA_NEG,
+        gamma_neg: float = Config.GAMMA_NEG,   # 6 dans la config optimisée
         gamma_pos: float = 0.0,
         clip:      float = 0.05,
         eps:       float = 1e-8,
@@ -39,14 +47,20 @@ class AsymmetricLoss(nn.Module):
 
     def forward(self, logits: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
         B, C = logits.shape
-        oh   = F.one_hot(targets, C).float()
-        p    = torch.sigmoid(logits)
-        pn   = torch.clamp(p - self.clip, min=0)
-        lp   = oh       * torch.log(p  + self.eps)
-        ln   = (1 - oh) * torch.log(1 - pn + self.eps)
+        targets_oh = F.one_hot(targets, C).float()
+
+        probs     = torch.sigmoid(logits)
+        probs_neg = torch.clamp(probs - self.clip, min=0)
+
+        log_pos = targets_oh     * torch.log(probs       + self.eps)
+        log_neg = (1 - targets_oh) * torch.log(1 - probs_neg + self.eps)
+
+        pt_pos = probs
+        pt_neg = probs_neg
+
         loss = -(
-            oh       * (1 - p)  ** self.gamma_pos * lp +
-            (1 - oh) * pn       ** self.gamma_neg * ln
+            targets_oh       * (1 - pt_pos) ** self.gamma_pos * log_pos +
+            (1 - targets_oh) * pt_neg       ** self.gamma_neg * log_neg
         )
         return loss.mean()
 
@@ -54,7 +68,7 @@ class AsymmetricLoss(nn.Module):
 # ─── 2. Class-Balanced Focal Loss ─────────────────────────────────────────────
 
 class ClassBalancedFocalLoss(nn.Module):
-    """CB-Loss (Cui et al., CVPR 2019) + Focal modulation."""
+    """CB-Loss (Cui et al., CVPR 2019) + Focal."""
 
     def __init__(
         self,
@@ -65,16 +79,17 @@ class ClassBalancedFocalLoss(nn.Module):
     ):
         super().__init__()
         self.gamma = gamma
-        n_k        = [f * n_total for f in class_freq]
-        cb         = [(1.0 - beta) / (1.0 - beta ** n) for n in n_k]
-        s          = sum(cb)
-        cb         = [w * len(cb) / s for w in cb]
-        self.register_buffer("weights", torch.tensor(cb, dtype=torch.float32))
+        n_k = [f * n_total for f in class_freq]
+        cb_weights = [(1.0 - beta) / (1.0 - beta ** n) for n in n_k]
+        total_w    = sum(cb_weights)
+        cb_weights = [w * len(cb_weights) / total_w for w in cb_weights]
+        self.register_buffer("weights", torch.tensor(cb_weights, dtype=torch.float32))
 
     def forward(self, logits: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
         w  = self.weights.to(logits.device)
         ce = F.cross_entropy(logits, targets, weight=w, reduction="none")
-        return ((1.0 - torch.exp(-ce)) ** self.gamma * ce).mean()
+        pt = torch.exp(-ce)
+        return ((1.0 - pt) ** self.gamma * ce).mean()
 
 
 # ─── 3. Prototype Contrastive Loss ────────────────────────────────────────────
@@ -86,32 +101,32 @@ class PrototypeLoss(nn.Module):
         super().__init__()
         self.temperature = temperature
 
-    def forward(
-        self, proto_sim: torch.Tensor, targets: torch.Tensor
-    ) -> torch.Tensor:
-        return F.cross_entropy(
-            proto_sim.mean(dim=1) / self.temperature, targets
-        )
+    def forward(self, proto_sim: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+        sim_avg = proto_sim.mean(dim=1)   # (B, K)
+        return F.cross_entropy(sim_avg / self.temperature, targets)
 
 
-# ─── 4. Soft Recall Loss — version vectorisée ────────────────────────────────
+# ─── 4. Soft Recall Loss [NOUVEAU] ────────────────────────────────────────────
 
 class SoftRecallLoss(nn.Module):
     """
     Pénalise directement les faux négatifs de manière différentiable.
 
-    Pour chaque classe c :
-        soft_recall_c = sum(p_c * mask_c) / (sum(mask_c) + eps)
-        loss_c = class_weight_c * (1 - soft_recall_c)
+    Principe :
+      Pour chaque classe c, on calcule un recall "soft" basé sur les probabilités :
+        soft_TP_c = somme des probs[c] pour les vrais positifs de c
+        soft_FN_c = somme des (1 - probs[c]) pour les vrais positifs de c
+        soft_recall_c = soft_TP_c / (soft_TP_c + soft_FN_c + eps)
+      Loss = somme pondérée de (1 - soft_recall_c) sur les classes minoritaires.
 
-    Implémentation 100% vectorisée (pas de boucle for, pas de torch.tensor(0.0))
-    → graphe de calcul intact → gradient non nul dès le premier step.
+    Avantage : gradient direct sur le recall → le modèle est pénalisé
+    explicitement pour avoir un faible recall sur Crackle, Wheeze, Both.
 
-    Poids par classe (inverse fréquence normalisé) :
-        Normal  (53%) : 0.5  — moins pénalisé
-        Crackle (27%) : 1.0
-        Wheeze  (13%) : 2.0
-        Both     (7%) : 3.0
+    Poids des classes (inverse de la fréquence, normalisé) :
+      Normal  (53%) : poids 0.5   → moins pénalisé
+      Crackle (27%) : poids 1.0
+      Wheeze  (13%) : poids 2.0
+      Both     (7%) : poids 3.0
     """
 
     def __init__(
@@ -122,61 +137,65 @@ class SoftRecallLoss(nn.Module):
         super().__init__()
         self.eps = eps
         self.register_buffer(
-            "cw", torch.tensor(class_weights, dtype=torch.float32)
+            "class_weights",
+            torch.tensor(class_weights, dtype=torch.float32)
         )
 
     def forward(self, logits: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
         """
-        logits  : (B, C)  — logits bruts
-        targets : (B,)    — labels entiers
-        Retourne un scalaire différentiable.
+        logits  : (B, C)
+        targets : (B,)
         """
-        C     = logits.size(1)
-        probs = torch.softmax(logits, dim=1)               # (B, C)
-        oh    = F.one_hot(targets, C).float()              # (B, C)
+        probs      = torch.softmax(logits, dim=1)   # (B, C)
+        targets_oh = F.one_hot(targets, logits.size(1)).float()   # (B, C)
 
-        # soft_tp[c] = somme des probs[c] pour les vrais positifs de c
-        # Vectorisé : (B, C).T @ (B, C) diag → (C,)
-        soft_tp  = (probs * oh).sum(dim=0)                 # (C,)
-        n_pos    = oh.sum(dim=0)                           # (C,) — nb vrais pos
+        total_loss = torch.tensor(0.0, device=logits.device, requires_grad=True)
 
-        # soft_recall[c] = soft_tp[c] / n_pos[c]
-        # Si n_pos[c] == 0 → recall_c = 1 (pas de pénalité pour classe absente)
-        soft_recall = soft_tp / (n_pos + self.eps)         # (C,)
+        for c in range(logits.size(1)):
+            mask = targets_oh[:, c]                 # (B,) — 1 si vrai positif de c
+            n_pos = mask.sum()
+            if n_pos == 0:
+                continue
 
-        # Masque : ignorer les classes absentes dans le batch
-        present     = (n_pos > 0).float()                  # (C,)
+            prob_c   = probs[:, c]                  # (B,)
+            soft_tp  = (mask * prob_c).sum()
+            soft_fn  = (mask * (1.0 - prob_c)).sum()
+            recall_c = soft_tp / (soft_tp + soft_fn + self.eps)
 
-        # Loss pondérée : somme sur les classes présentes
-        cw          = self.cw.to(logits.device)
-        loss_per_c  = cw * (1.0 - soft_recall) * present  # (C,)
+            w = self.class_weights[c]
+            total_loss = total_loss + w * (1.0 - recall_c)
 
-        # Normaliser par le nombre de classes présentes (évite division par 0)
-        n_present   = present.sum().clamp(min=1.0)
-        return loss_per_c.sum() / n_present
+        return total_loss / logits.size(1)
 
 
-# ─── 5. RecallBoostLoss — combinaison finale ──────────────────────────────────
+# ─── 5. RecallBoostLoss — combinaison finale ─────────────────────────────────
 
 class RecallBoostLoss(nn.Module):
     """
+    Loss totale optimisée pour le recall :
+
     L = w_asl·L_ASL + w_cbfl·L_CBFL + w_proto·L_proto + w_recall·L_SoftRecall
 
-    Poids par défaut (après renormalisation) :
-        ASL        : 0.60 / 1.20 = 50%
-        CBFL       : 0.25 / 1.20 = 21%
-        Proto      : 0.15 / 1.20 = 12%
-        SoftRecall : 0.20 / 1.20 = 17%
+    Rationale :
+      - L_ASL      (50%) : composante principale orientée recall
+      - L_CBFL     (20%) : gestion du déséquilibre via poids CB
+      - L_proto    (10%) : structuration de l'espace latent PAG
+      - L_SoftRecall(20%): pénalise DIRECTEMENT les faux négatifs [NOUVEAU]
+
+    Note : les poids W_ASL/W_CBFL/W_PROTO de Config sont utilisés,
+    et W_RECALL = 1 - W_ASL - W_CBFL - W_PROTO pour sommer à 1.
     """
 
     def __init__(
         self,
-        w_asl:    float = Config.W_ASL,    # 0.60
-        w_cbfl:   float = Config.W_CBFL,   # 0.25
-        w_proto:  float = Config.W_PROTO,  # 0.15
-        w_recall: float = 0.20,
+        w_asl:    float = Config.W_ASL,
+        w_cbfl:   float = Config.W_CBFL,
+        w_proto:  float = Config.W_PROTO,
+        w_recall: float = 0.20,              # poids SoftRecallLoss
     ):
         super().__init__()
+
+        # Renormaliser pour que la somme = 1
         total = w_asl + w_cbfl + w_proto + w_recall
         self.w_asl    = w_asl    / total
         self.w_cbfl   = w_cbfl   / total
@@ -190,32 +209,34 @@ class RecallBoostLoss(nn.Module):
 
     def forward(
         self,
-        logits:    torch.Tensor,   # (B, C)
-        proto_sim: torch.Tensor,   # (B, T, K)
-        targets:   torch.Tensor,   # (B,)
+        logits:    torch.Tensor,    # (B, C)
+        proto_sim: torch.Tensor,    # (B, T, K)
+        targets:   torch.Tensor,    # (B,)
     ) -> Tuple[torch.Tensor, Dict[str, float]]:
 
-        la = self.asl(logits, targets)
-        lc = self.cbfl(logits, targets)
-        lp = self.proto(proto_sim, targets)
-        lr = self.soft_r(logits, targets)
+        l_asl    = self.asl(logits, targets)
+        l_cbfl   = self.cbfl(logits, targets)
+        l_proto  = self.proto(proto_sim, targets)
+        l_recall = self.soft_r(logits, targets)
 
         total = (
-            self.w_asl    * la +
-            self.w_cbfl   * lc +
-            self.w_proto  * lp +
-            self.w_recall * lr
+            self.w_asl    * l_asl   +
+            self.w_cbfl   * l_cbfl  +
+            self.w_proto  * l_proto +
+            self.w_recall * l_recall
         )
 
-        return total, {
+        breakdown = {
             "total":       total.item(),
-            "asl":         la.item(),
-            "cbfl":        lc.item(),
-            "proto":       lp.item(),
-            "soft_recall": lr.item(),   # ← doit être > 0 dès l'epoch 1
+            "asl":         l_asl.item(),
+            "cbfl":        l_cbfl.item(),
+            "proto":       l_proto.item(),
+            "soft_recall": l_recall.item(),
         }
+        return total, breakdown
 
 
-# ─── Alias backward-compatible ────────────────────────────────────────────────
+# ─── Alias backward-compatible (train.py importe MRASTLoss) ──────────────────
 # train.py fait : from loss import MRASTLoss
+# On redirige vers RecallBoostLoss sans modifier train.py
 MRASTLoss = RecallBoostLoss
