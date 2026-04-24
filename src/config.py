@@ -89,8 +89,12 @@ class Config:
     OVERSAMPLE = {0: 1, 1: 2, 2: 3, 3: 4}
 
     # Early stopping
-    PATIENCE = 8                           # ↓ 12 → 8
-
+    PATIENCE            = 8               # ↓ 12 → 8
+    EARLY_STOP_PATIENCE = 8               # alias utilisé dans train.py
+ 
+    # Gradient clipping
+    GRAD_CLIP = 0.5                       # max_norm dans clip_grad_norm_
+ 
     # Threshold optimisation
     THRESHOLD_BETA        = 2.0
     CURRICULUM_HARD_EPOCH = 8
