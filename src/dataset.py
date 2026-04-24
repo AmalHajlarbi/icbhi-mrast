@@ -327,7 +327,7 @@ def get_dataloaders(
     batch_size:  int = Config.BATCH_SIZE,
     num_workers: int = Config.NUM_WORKERS,
     oversample:  Dict[int, int] = Config.OVERSAMPLE,
-    val_ratio:   float = 0.15,
+    val_ratio:   float = Config.VAL_RATIO,
 ) -> Tuple[DataLoader, DataLoader, DataLoader]:
 
     train_s, test_s = parse_icbhi(data_dir, split_file)
