@@ -1,24 +1,27 @@
 """
-config.py v6 — Architecture AST simple (reproduire AST+SAM baseline)
+config.py v4 — Suppression définitive d'ASAM (cause NaN dans tous les runs)
 
-DÉCISION : Abandonner MR-AST (trop complexe pour 4540 exemples).
-Revenir à AST simple avec les mêmes paramètres que le papier de référence,
-puis ajouter uniquement les améliorations prouvées.
+HISTORIQUE :
+  Run 1 : ASAM RHO=0.50 -> NaN epoch 7, puis overfitting
+  Run 2 : ASAM RHO=0.05 -> convergence trop lente (loss stagne à 3.1)
+  Run 3 : ASAM RHO=0.15 -> NaN epoch 13 (explosion soudaine)
+  Run 4 : AdamW pur, pas de ASAM -> objectif Se > 68%
 
-ANALYSE DES RUNS PRÉCÉDENTS :
-  Run 1 (MR-AST ASAM RHO=0.5)  : NaN epoch 7, overfitting
-  Run 2 (MR-AST ASAM RHO=0.05) : Loss stagne à 3.1, Se=30%
-  Run 3 (MR-AST ASAM RHO=0.15) : NaN epoch 13, Se=31%
-  Run 4 (MR-AST AdamW)         : Se=42.6%, plafond epoch 14
-  Run 5 (MR-AST AdamW v5)      : Se=42.4%, plafond epoch 36
+BILAN : ASAM cause des explosions numériques sur ICBHI.
+        Le papier de référence AST+SAM utilise SAM (pas ASAM) avec RHO=0.05.
+        On revient à AdamW standard avec grad clipping strict.
 
-  AST+SAM papier référence      : Se=68.31% ← architecture SIMPLE
+CE QUI MARCHE (gardé du run 3) :
+  ✓ LR_BASE=2e-5  (loss descendait correctement)
+  ✓ OVERSAMPLE {0:1,1:2,2:4,3:6}  (Se et Sp montaient)
+  ✓ DROPOUT=0.45  (régularisation overfitting)
+  ✓ GAMMA_POS=0   (ASL standard recall)
 
-CONCLUSION : Nos CNN branches + fusion + PAG ajoutent 4M params
-  mais degradent les features AST pré-entraînées.
-  L'AST ingère directement le Mel-spectrogram 2D : c'est ainsi qu'il a
-  été pré-entraîné. Mettre un CNN devant modifie l'entrée et casse
-  le transfert learning.
+MODIFICATIONS v4 :
+  - USE_ASAM=False  -> AdamW pur (fin des NaN)
+  - GRAD_CLIP=0.5   -> clipping agressif pour stabilité
+  - EPOCHS=50       -> temps pour converger sans NaN
+  - EARLY_STOP_PATIENCE=12  -> plus patient
 """
 
 import os
@@ -32,80 +35,78 @@ class Config:
     OUTPUT_DIR = "/kaggle/working/outputs"
     CACHE_DIR  = "/kaggle/working/cache"
 
-    # ─── Audio — IDENTIQUE au papier AST+SAM ──────────────────────────────────
-    SAMPLE_RATE  = 16000
-    DURATION     = 8        # secondes, cyclic padding
-    N_SAMPLES    = SAMPLE_RATE * DURATION
+    # ─── Audio ────────────────────────────────────────────────────────────────
+    SAMPLE_RATE = 16000
+    DURATION    = 8
+    N_SAMPLES   = SAMPLE_RATE * DURATION
 
-    # Mel-spectrogram : paramètres exacts du papier
-    N_FFT        = 1024
-    HOP_LENGTH   = 160      # papier utilise 160 (pas 128)
-    N_MELS       = 128
-    F_MIN        = 50.0
-    F_MAX        = 8000.0
+    N_FFT      = 1024
+    HOP_LENGTH = 128
+    N_MELS     = 128
+    F_MIN      = 50.0
+    F_MAX      = 8000.0
+    N_MFCC     = 40
 
-    # Dimensions de l'image d'entrée AST (hauteur × largeur en patches)
-    # AST attend un Mel-spectrogram de forme (128, 800) à sr=16000
-    # avec hop=160 : 8s × 16000/160 = 800 frames
-    SPEC_TIME    = 800
+    # BUGFIX: 84 bins max pour sr=16000
+    N_CQT_BINS          = 84
+    CQT_BINS_PER_OCTAVE = 12
+    SPEC_TIME           = 313
 
     # ─── Dataset ──────────────────────────────────────────────────────────────
     CLASSES    = ["Normal", "Crackle", "Wheeze", "Both"]
     N_CLASSES  = 4
     CLASS_FREQ = [0.5286, 0.2703, 0.1284, 0.0727]
 
-    # Pas d'oversampling physique : WeightedSampler fait le travail
-    OVERSAMPLE = {0: 1, 1: 1, 2: 1, 3: 1}
+    # Run 3 confirmait : OVERSAMPLE fonctionne (Se et Sp montaient)
+    # Après oversample : Normal=24%, Crackle=27%, Wheeze=27%, Both=21%
+    OVERSAMPLE = {0: 1, 1: 2, 2: 4, 3: 6}
 
-    # Poids pour WeightedRandomSampler : exactement comme le papier AST+SAM
-    # = inverse de la fréquence de classe
-    SAMPLER_WEIGHTS = [
-        1.0 / 0.5286,  # Normal  = 1.89
-        1.0 / 0.2703,  # Crackle = 3.70
-        1.0 / 0.1284,  # Wheeze  = 7.79
-        1.0 / 0.0727,  # Both    = 13.76
-    ]
-
-    VAL_RATIO = 0.0   # évaluer sur test set officiel (comme AST+SAM)
-
-    # ─── Model — AST simple sans branches CNN ─────────────────────────────────
+    # ─── Model ────────────────────────────────────────────────────────────────
     D_MODEL        = 768
-    DROPOUT        = 0.1    # papier AST+SAM utilise dropout faible
+    DROPOUT        = 0.45
     AST_PRETRAINED = "MIT/ast-finetuned-audioset-10-10-0.4593"
 
-    # ─── Training — proche du papier AST+SAM ──────────────────────────────────
+    # ─── Training ─────────────────────────────────────────────────────────────
     SEED                = 42
-    EPOCHS              = 30   # papier = 20 epochs, on prend 30 pour être sûr
-    WARMUP_EPOCHS       = 3
-    EARLY_STOP_PATIENCE = 8
-    BATCH_SIZE          = 8    # IDENTIQUE au papier (pas 32)
-    GRAD_ACCUM          = 1    # pas d'accumulation (batch=8 direct)
+    EPOCHS              = 50
+    WARMUP_EPOCHS       = 5
+    EARLY_STOP_PATIENCE = 12
+    BATCH_SIZE          = 8
+    GRAD_ACCUM          = 4    # batch effectif = 32
     NUM_WORKERS         = 2
 
-    LR_BASE     = 1e-5    # identique au papier AST+SAM
-    LR_BACKBONE = 1e-5    # même LR pour tout (papier ne différencie pas)
+    # LR validé au run 3 (loss descendait de 2.01 -> 1.31 en 12 epochs)
+    LR_BASE     = 2e-5
+    LR_BACKBONE = 3e-6
     LR_WARMUP   = 1e-6
-    WEIGHT_DECAY = 1e-4
+    WEIGHT_DECAY = 2e-4
 
-    USE_ASAM  = False
-    GRAD_CLIP = 1.0    # clipping standard
+    # ─── ASAM DÉSACTIVÉ (cause NaN dans tous les runs) ───────────────────────
+    USE_ASAM  = False   # ← LA CORRECTION PRINCIPALE
+    # Gardé pour compatibilité mais ignoré si USE_ASAM=False
+    RHO_ASAM  = 0.05
+    ETA_ASAM  = 0.01
 
-    # ─── Loss — ASL seulement (simple et prouvée) ─────────────────────────────
-    W_ASL         = 1.00   # loss unique : ASL
-    W_CBFL        = 0.00
+    # Gradient clipping strict pour remplacer la stabilisation d'ASAM
+    GRAD_CLIP = 0.5     # coupe tous les gradients > 0.5
+
+    # ─── Loss ─────────────────────────────────────────────────────────────────
+    W_ASL         = 0.70
+    W_CBFL        = 0.30
     W_PROTO       = 0.00
-    W_SOFT_RECALL = 0.00
+    W_SOFT_RECALL = 0.00   # bugué, supprimé
 
     GAMMA_NEG   = 4
-    GAMMA_POS   = 0
+    GAMMA_POS   = 0        # NE PAS pénaliser les vrais positifs
     FOCAL_GAMMA = 2.0
 
     # ─── Threshold ────────────────────────────────────────────────────────────
-    THRESHOLD_BETA    = 2.0
-    BOTH_MAX_THRESHOLD = 0.35
+    THRESHOLD_BETA = 2.0
 
-    CURRICULUM_HARD_EPOCH = 999
+    # ─── Curriculum ───────────────────────────────────────────────────────────
+    CURRICULUM_HARD_EPOCH = 10
 
+    # ─── Misc ─────────────────────────────────────────────────────────────────
     DEVICE  = "cuda" if torch.cuda.is_available() else "cpu"
     USE_AMP = True
 
