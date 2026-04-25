@@ -1,20 +1,15 @@
 """
-config.py — MR-AST v2 : correction overfitting
-Problèmes identifiés dans les logs :
-  1. Oversampling trop agressif  → biais vers Crackle/Wheeze
-  2. Val set trop petit (15%)   → early stopping instable
-  3. Dropout trop faible (0.25) → généralisation insuffisante
-  4. EPOCHS=60 trop long        → overfitting garanti sans régularisation
+config.py — MR-AST stable
+Retour aux valeurs de l'article de référence (AST+SAM).
+Seules corrections validées conservées.
 
-Corrections :
-  - OVERSAMPLE : {0:1,1:2,2:4,3:6} → {0:1,1:2,2:3,3:4}  moins agressif
-  - VAL_RATIO  : 0.15 → 0.25                              val set plus fiable
-  - DROPOUT    : 0.25 → 0.40                              plus de régularisation
-  - EPOCHS     : 50   → 40                                convergence plus tôt
-  - PATIENCE   : 12   → 8                                 stop plus tôt
-  - WEIGHT_DECAY : 1e-4 → 3e-4                            L2 plus fort
-  - LR_BASE    : 2e-5 → 1e-5                              LR plus conservatif
-  - LABEL_SMOOTHING : 0.1                                  [NOUVEAU] réduction overfit
+Ce qui était cassé dans les tentatives précédentes :
+  - SoftRecallLoss Normal_weight=1.0  → modèle ignore Normal (1.3% recall)
+  - Label smoothing 0.10              → perturbe convergence ASL
+  - VAL_RATIO=0.25                    → trop peu de données train
+  - OVERSAMPLE modifié                → biais incompatible avec la loss
+
+Solution : ASL + CBFL uniquement, oversample original, pas de label smoothing.
 """
 
 import os
@@ -32,7 +27,6 @@ class Config:
     SAMPLE_RATE         = 16000
     DURATION            = 8
     N_SAMPLES           = SAMPLE_RATE * DURATION
-
     N_FFT               = 1024
     HOP_LENGTH          = 128
     N_MELS              = 128
@@ -51,53 +45,49 @@ class Config:
 
     # ─── Model ────────────────────────────────────────────────────────────────
     D_MODEL        = 768
-    DROPOUT        = 0.40                  # ↑ 0.25 → 0.40 : régularisation
+    DROPOUT        = 0.30
     AST_PRETRAINED = "MIT/ast-finetuned-audioset-10-10-0.4593"
 
     # ─── Training ─────────────────────────────────────────────────────────────
     SEED          = 42
-    EPOCHS        = 40                     # ↓ 50 → 40
+    EPOCHS        = 50
     WARMUP_EPOCHS = 5
-    BATCH_SIZE    = 16                     # ↑ 8→16 : gradient moins bruité
-    GRAD_ACCUM    = 2                      # batch effectif = 32 (inchangé)
+    BATCH_SIZE    = 16
+    GRAD_ACCUM    = 2                   # batch effectif = 32
     NUM_WORKERS   = 2
-
-    VAL_RATIO     = 0.25                   # ↑ 0.15 → 0.25 : val set fiable
+    VAL_RATIO     = 0.15               # article original
 
     # Optimizer
-    LR_BASE      = 1e-5                    # ↓ 2e-5 → 1e-5
+    LR_BASE      = 3e-5
     LR_WARMUP    = 1e-6
-    LR_BACKBONE  = 2e-6
-    WEIGHT_DECAY = 3e-4                    # ↑ 1e-4 → 3e-4 : L2 plus fort
+    LR_BACKBONE  = 3e-6
+    WEIGHT_DECAY = 1e-4
+    GRAD_CLIP    = 1.0
 
-    # ASAM (conservé)
+    # ASAM
     RHO_ASAM = 0.5
     ETA_ASAM = 0.01
 
-    # Loss
-    W_ASL   = 0.70                         # ASL dominante
-    W_CBFL  = 0.30                         # CBFL complémentaire
-    W_PROTO = 0.00                         # Proto désactivé (instable)
+    # ─── Loss — ASL + CBFL uniquement ────────────────────────────────────────
+    W_ASL    = 0.60
+    W_CBFL   = 0.40
+    W_PROTO  = 0.00
+    W_RECALL = 0.00                    # SoftRecallLoss désactivée
 
-    GAMMA_NEG      = 4                     # ↓ 6→4 : moins agressif
-    FOCAL_GAMMA    = 2.0
-    LABEL_SMOOTHING = 0.10                 # [NOUVEAU] réduit la sur-confiance
+    GAMMA_NEG       = 4
+    FOCAL_GAMMA     = 2.0
+    LABEL_SMOOTHING = 0.0              # désactivé
 
-    # Oversampling MODÉRÉ — évite le biais vers Crackle/Wheeze
-    # Ancien : {0:1, 1:2, 2:4, 3:6} → trop déséquilibré
-    # Nouveau : {0:1, 1:2, 2:3, 3:4} → plus proche de la réalité
-    OVERSAMPLE = {0: 1, 1: 2, 2: 3, 3: 4}
+    # Oversampling article original
+    OVERSAMPLE = {0: 1, 1: 2, 2: 4, 3: 6}
 
     # Early stopping
-    PATIENCE            = 8               # ↓ 12 → 8
-    EARLY_STOP_PATIENCE = 8               # alias utilisé dans train.py
- 
-    # Gradient clipping
-    GRAD_CLIP = 0.5                       # max_norm dans clip_grad_norm_
- 
-    # Threshold optimisation
+    PATIENCE            = 10
+    EARLY_STOP_PATIENCE = 10
+
+    # Threshold
     THRESHOLD_BETA        = 2.0
-    CURRICULUM_HARD_EPOCH = 8
+    CURRICULUM_HARD_EPOCH = 10
 
     # ─── Misc ─────────────────────────────────────────────────────────────────
     DEVICE       = "cuda" if torch.cuda.is_available() else "cpu"
