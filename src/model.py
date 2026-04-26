@@ -109,7 +109,8 @@ def _try_load_ast(name: str) -> Tuple[nn.Module, bool]:
     try:
         from transformers import ASTModel
         print(f"[Model] Loading pretrained AST: {name}")
-        return ASTModel.from_pretrained(name), True
+        m = ASTModel.from_pretrained(name)
+        return m, True
     except Exception as e:
         print(f"[Model] AST unavailable ({e}). Using LightTransformer.")
         return None, False
@@ -161,6 +162,7 @@ class MRAST(nn.Module):
         else:
             self.backbone = LightTransformerEncoder()
             self.use_ast  = False
+            self.ast_norm = nn.Identity() 
 
         self.pag = PAGAttention()
 
