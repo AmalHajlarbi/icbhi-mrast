@@ -70,11 +70,11 @@ class Config:
 
     # ─── Loss — ASL + CBFL uniquement ────────────────────────────────────────
     W_ASL    = 0.60
-    W_CBFL   = 0.40
+    W_CBFL   = 0.25
     W_PROTO  = 0.00
-    W_RECALL = 0.00                    # SoftRecallLoss désactivée
+    W_RECALL = 0.20                   
 
-    GAMMA_NEG       = 4
+    GAMMA_NEG       = 3
     FOCAL_GAMMA     = 2.0
     LABEL_SMOOTHING = 0.0              # désactivé
 
