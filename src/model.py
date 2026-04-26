@@ -56,7 +56,7 @@ class PAGAttention(nn.Module):
 
     def __init__(self, d_model=Config.D_MODEL, n_classes=Config.N_CLASSES,
                  temperature=0.07,
-                 class_boost=(1.0, 1.3, 1.8, 2.0)):
+                 class_boost=(1.4, 1.3, 1.8, 2.0)):
         super().__init__()
         self.prototypes  = nn.Parameter(torch.randn(n_classes, d_model))
         self.temperature = nn.Parameter(torch.tensor(temperature))
