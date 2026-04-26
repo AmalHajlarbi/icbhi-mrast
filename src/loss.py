@@ -99,7 +99,7 @@ class SoftRecallLoss(nn.Module):
 
     def __init__(
         self,
-        class_weights: Tuple[float, ...] = (1.0, 1.2, 1.5, 2.0),
+        class_weights: Tuple[float, ...] = (2.0, 1.0, 2.0, 3.0),
         eps: float = 1e-8,
     ):
         super().__init__()
@@ -127,18 +127,14 @@ class SoftRecallLoss(nn.Module):
 class MRASTLoss(nn.Module):
     """
     L = w_asl·ASL + w_cbfl·CBFL  (+ w_proto·Proto + w_recall·SoftRecall si activés)
-
-    Config actuelle (W_RECALL=0, W_PROTO=0) :
-        ASL  : 0.60 / 1.00 = 60%
-        CBFL : 0.40 / 1.00 = 40%
     """
 
     def __init__(
         self,
-        w_asl:    float = Config.W_ASL,    # 0.60
-        w_cbfl:   float = Config.W_CBFL,   # 0.40
-        w_proto:  float = Config.W_PROTO,  # 0.00
-        w_recall: float = Config.W_RECALL, # 0.00
+        w_asl:    float = Config.W_ASL,   
+        w_cbfl:   float = Config.W_CBFL,  
+        w_proto:  float = Config.W_PROTO, 
+        w_recall: float = Config.W_SOFT_RECALL, 
     ):
         super().__init__()
         total = w_asl + w_cbfl + max(w_proto, 0) + max(w_recall, 0)
