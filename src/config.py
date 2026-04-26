@@ -72,7 +72,7 @@ class Config:
     W_ASL    = 0.60
     W_CBFL   = 0.25
     W_PROTO  = 0.00
-    W_SOFT_RECALL = 0.20                   
+    W_SOFT_RECALL = 0.20                    
 
     GAMMA_NEG       = 3
     FOCAL_GAMMA     = 2.0
