@@ -140,41 +140,39 @@ def evaluate(
 
 
 # ─── Optimisation des seuils de décision ─────────────────────────────────────
-
 def optimize_thresholds(
-    model:  nn.Module,
-    loader: DataLoader,
-    device: torch.device,
-    beta:   float = Config.THRESHOLD_BETA,
-    n_grid: int   = 80,
+    model, loader, device,
+    beta: float = Config.THRESHOLD_BETA,
+    n_grid: int = 80,
 ) -> List[float]:
-    """
-    Grid search sur les seuils par classe pour maximiser le F-beta score (β=2).
-    Approche séquentielle : optimise un seuil à la fois en fixant les autres.
-
-    Retourne : list de seuils [Normal, Crackle, Wheeze, Both]
-    Typiquement : [0.45, 0.38, 0.28, 0.22]
-    """
     probs, _, labels = get_predictions(model, loader, device, thresholds=None)
-    best_thresholds  = [0.5] * Config.N_CLASSES
+    best_thresholds = [0.5] * Config.N_CLASSES
+
+    # ─── MODIFICATION : beta différencié par classe ───────────────────────
+    # Normal (classe 0) : F1 (beta=1.0) pour équilibrer Se/Sp
+    # Pathologies (1,2,3) : F2 (beta=2.0) pour favoriser le recall
+    per_class_beta = [1.0, 2.0, 2.0, 2.0]  # ← NOUVEAU
 
     for c in range(Config.N_CLASSES):
         best_f2 = 0.0
         bin_labels = (labels == c).astype(int)
+        c_beta = per_class_beta[c]  # ← NOUVEAU
 
         for t in np.linspace(0.05, 0.95, n_grid):
             candidate = list(best_thresholds)
             candidate[c] = t
-            shifted  = probs - np.array(candidate).reshape(1, -1)
+            shifted = probs - np.array(candidate).reshape(1, -1)
             cur_preds = np.argmax(shifted, axis=1)
             bin_preds = (cur_preds == c).astype(int)
-            f2 = fbeta_score(bin_labels, bin_preds, beta=beta, zero_division=0)
+            f2 = fbeta_score(bin_labels, bin_preds, beta=c_beta, zero_division=0)  # ← NOUVEAU
             if f2 > best_f2:
                 best_f2 = f2
                 best_thresholds[c] = t
 
-    return best_thresholds
+    # ─── Forcer un plancher bas sur le seuil Normal ───────────────────────
+    best_thresholds[0] = min(best_thresholds[0], 0.38)  # ← NOUVEAU
 
+    return best_thresholds
 
 # ─── Affichage des métriques ──────────────────────────────────────────────────
 
