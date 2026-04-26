@@ -79,14 +79,14 @@ class Config:
     LABEL_SMOOTHING = 0.0              # désactivé
 
     # Oversampling article original
-    OVERSAMPLE = {0: 1, 1: 2, 2: 4, 3: 6}
+    OVERSAMPLE = {0: 2, 1: 2, 2: 4, 3: 6}
 
     # Early stopping
     PATIENCE            = 10
     EARLY_STOP_PATIENCE = 10
 
     # Threshold
-    THRESHOLD_BETA        = 2.0
+    THRESHOLD_BETA        = 1.0
     CURRICULUM_HARD_EPOCH = 10
 
     # ─── Misc ─────────────────────────────────────────────────────────────────
