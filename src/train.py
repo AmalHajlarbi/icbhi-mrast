@@ -1,19 +1,3 @@
-"""
-train.py v4 — AdamW pur, sans ASAM (fin des NaN)
-
-CHANGEMENT PRINCIPAL :
-  ASAM remplacé par AdamW + gradient clipping strict (GRAD_CLIP=0.5)
-
-POURQUOI ASAM CAUSE DES NaN :
-  ASAM perturbe les paramètres proportionnellement à |param| * gradient.
-  Quand les gradients deviennent grands (loss descend vite), la perturbation
-  peut dépasser la zone stable des poids -> explosion -> NaN.
-  
-  Le gradient clipping (max_norm=0.5) coupe les gradients avant qu'ils
-  deviennent trop grands -> stabilité garantie.
-
-TOUT LE RESTE EST IDENTIQUE AU RUN 3 (qui convergait correctement).
-"""
 
 import os
 import time
@@ -37,10 +21,7 @@ from utils import set_seed, get_logger, save_checkpoint, gpu_mem_report, save_js
 
 def train_step(model, batch, criterion, optimizer, scaler, device,
                grad_accum, step_idx) -> Dict[str, float]:
-    """
-    Un pas d'entraînement avec AdamW pur + gradient clipping.
-    Plus de double forward pass (plus simple, plus stable).
-    """
+
     feats, labels = batch
     mel   = feats["mel"].to(device)
     mfcc  = feats["mfcc"].to(device)
