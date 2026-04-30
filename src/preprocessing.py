@@ -6,7 +6,6 @@ preprocessing.py — Pipeline audio complet
   - CQT (96 bins)
   - Normalisation par instance
   - Data augmentation médicalement cohérente
-  - Cache optionnel (.npy) pour Kaggle
 """
 
 import os
@@ -71,14 +70,10 @@ def extract_mfcc(audio: np.ndarray, sr: int = Config.SAMPLE_RATE) -> np.ndarray:
 
 def _safe_cqt_bins(n_bins: int, sr: int, fmin: float,
                     bins_per_octave: int) -> int:
-    """
-    BUGFIX : valide que n_bins ne produit pas de fmax > nyquist.
-    Reduit n_bins automatiquement si necessaire.
-    Formule : fmax = fmin * 2^(n_bins / bins_per_octave)
-    """
+
     import math
     nyquist   = sr / 2.0
-    safe_fmax = nyquist * 0.88          # marge 12% sous le Nyquist
+    safe_fmax = nyquist * 0.88          
     max_bins  = int(math.floor(
         math.log2(safe_fmax / fmin) * bins_per_octave
     ))
@@ -95,13 +90,7 @@ def _safe_cqt_bins(n_bins: int, sr: int, fmin: float,
 
 
 def extract_cqt(audio: np.ndarray, sr: int = Config.SAMPLE_RATE) -> np.ndarray:
-    """
-    Constant-Q Transform in dB -> shape (N_CQT_BINS, SPEC_TIME).
 
-    BUGFIX applique : n_bins est valide automatiquement contre le Nyquist.
-    - sr=16000 : nyquist=8000 Hz, n_bins=96 donnerait fmax=8372 Hz -> ParameterError
-    - Avec n_bins=84 : fmax=4186 Hz (safe, couvre wheeze <3kHz + crackle <4kHz)
-    """
     fmin_hz = librosa.note_to_hz("C1")   # ~32.703 Hz
     n_bins  = _safe_cqt_bins(
         Config.N_CQT_BINS, sr, fmin_hz, Config.CQT_BINS_PER_OCTAVE
@@ -128,12 +117,7 @@ def extract_cqt(audio: np.ndarray, sr: int = Config.SAMPLE_RATE) -> np.ndarray:
 
 def extract_features(audio: np.ndarray,
                      sr: int = Config.SAMPLE_RATE) -> Dict[str, torch.Tensor]:
-    """
-    Retourne un dict de tenseurs prêts à entrer dans MR-AST.
-        mel  : (1, 128, 313)
-        mfcc : (1, 120, 313)
-        cqt  : (1, 96,  313)
-    """
+
     audio = cyclic_pad(audio, Config.N_SAMPLES)
     audio = audio / (np.max(np.abs(audio)) + 1e-8)
 
@@ -188,12 +172,6 @@ def load_or_compute(audio_path: str, start: float, end: float,
 # ─── Data Augmentation médicale ───────────────────────────────────────────────
 
 class MedicalAugmentation:
-    """
-    Augmentations audio respectant les caractéristiques cliniques :
-    - Pas de pitch-shift agressif (altère freq. wheezes)
-    - Pas de time-stretch excessif (détruit crackles)
-    - Bruit clinique réaliste (SNR 10-25 dB)
-    """
 
     def __init__(self, sr: int = Config.SAMPLE_RATE, p: float = 0.5):
         self.sr = sr
@@ -252,12 +230,6 @@ class MedicalAugmentation:
 # ─── SpecAugment (sur spectrogramme) ─────────────────────────────────────────
 
 class SpecAugment:
-    """
-    SpecAugment adapté au domaine médical :
-    - masques fréquence (F_mask ≤ 20 bins)
-    - masques temporels (T_mask ≤ 40 frames = ~320 ms)
-    Appliqué sur le Mel-spectrogram tensor (1, N_MELS, T).
-    """
 
     def __init__(self, n_freq_masks: int = 2, n_time_masks: int = 2,
                  freq_mask_max: int = 20, time_mask_max: int = 40,
