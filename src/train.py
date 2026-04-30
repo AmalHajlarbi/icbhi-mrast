@@ -36,13 +36,10 @@ def train_step(model, batch, criterion, optimizer, scaler, device,
 
     feats, labels = batch
     mel   = feats["mel"].to(device)
-    # Compatibilité: si mfcc/cqt présents dans le batch (ancien pipeline)
-    mfcc  = feats.get("mfcc", mel).to(device)
-    cqt   = feats.get("cqt", mel).to(device)
     y     = labels.to(device)
 
     with autocast("cuda", enabled=Config.USE_AMP):
-        logits, proto = model(mel, mfcc, cqt)
+        logits, proto = model(mel)
         loss, bd      = criterion(logits, proto, y)
         loss          = loss / grad_accum
 
@@ -83,10 +80,8 @@ def train_epoch(model, loader, criterion, optimizer, scaler, scheduler_onecycle,
 
         with torch.no_grad():
             with autocast("cuda", enabled=Config.USE_AMP):
-                mel  = feats["mel"].to(device)
-                mfcc = feats.get("mfcc", mel).to(device)
-                cqt  = feats.get("cqt", mel).to(device)
-                logits, _ = model(mel, mfcc, cqt)
+                mel_eval  = feats["mel"].to(device)
+                logits, _ = model(mel_eval)
             preds = torch.argmax(logits, dim=1).cpu().numpy()
             all_preds.extend(preds)
             all_labels.extend(labels.numpy())
