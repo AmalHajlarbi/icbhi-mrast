@@ -1,14 +1,3 @@
-"""
-dataset.py — Chargement ICBHI 2017 avec split patient correct
-  BUGFIX : parseur universel du fichier split (gere tous les formats)
-
-  Formats supportes du fichier patient_list_foldwise.txt :
-    Format A — 1 colonne  : "101"       -> 101 = TEST (format vbookshelf Kaggle)
-    Format B — 2 colonnes : "101 train" -> train/test explicite
-    Format C — 2 colonnes : "101 4"     -> fold numerique (4=test, 0-3=train)
-    Format D — ICBHI off. : "101_ train"-> basename complet + split
-"""
-
 import os
 import re
 import glob
@@ -29,12 +18,6 @@ import librosa
 # ─── Extraction patient_id ────────────────────────────────────────────────────
 
 def _extract_patient_id(raw: str) -> str:
-    """
-    Extrait l'ID patient (3 chiffres) depuis une chaine quelconque.
-    Exemples : "162_1b2_Ar_mc_AKGC417L" -> "162"
-               "101"                    -> "101"
-               "p101"                   -> "101"
-    """
     match = re.search(r'(\d{3})', raw)
     if match:
         return match.group(1)
@@ -44,19 +27,7 @@ def _extract_patient_id(raw: str) -> str:
 # ─── Parseur universel du fichier split ──────────────────────────────────────
 
 def parse_split_file(split_file: str) -> Dict[str, str]:
-    """
-    Parseur universel. Retourne {patient_id: "train"|"test"}.
 
-    FORMAT A (vbookshelf Kaggle - le plus courant) :
-      Une ligne = un ID patient du TEST set (ex: "101")
-      Les patients ABSENTS du fichier sont dans le TRAIN set.
-
-    FORMAT B (explicite) :
-      "101 train" ou "102 test"
-
-    FORMAT C (folds numeriques) :
-      "101 0"  -> train  |  "102 4"  -> test
-    """
     patient_split: Dict[str, str] = {}
 
     if not os.path.exists(split_file):
@@ -327,7 +298,7 @@ def get_dataloaders(
     batch_size:  int = Config.BATCH_SIZE,
     num_workers: int = Config.NUM_WORKERS,
     oversample:  Dict[int, int] = Config.OVERSAMPLE,
-    val_ratio:   float = Config.VAL_RATIO,
+    val_ratio:   float = 0.15,
 ) -> Tuple[DataLoader, DataLoader, DataLoader]:
 
     train_s, test_s = parse_icbhi(data_dir, split_file)
