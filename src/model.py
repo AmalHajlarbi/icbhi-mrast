@@ -1,11 +1,3 @@
-"""
-model.py v2 — Architecture MR-AST avec corrections overfitting
-CORRECTIONS v2 :
-  - Dropout augmenté (via Config.DROPOUT = 0.45)
-  - Ajout DropPath dans le classifier pour régularisation supplémentaire
-  - Freeze partiel du backbone AST les 5 premières epochs (warmup)
-"""
-
 import math
 from typing import Dict, Tuple
 
@@ -19,7 +11,6 @@ from config import Config
 # ─── Branch CNN ───────────────────────────────────────────────────────────────
 
 class BranchCNN(nn.Module):
-    """CNN léger par branche audio. Entrée (B,1,F,T) -> Sortie (B,D,T)."""
 
     def __init__(self, freq_in: int, d_model: int = Config.D_MODEL):
         super().__init__()
@@ -56,7 +47,7 @@ class PAGAttention(nn.Module):
 
     def __init__(self, d_model=Config.D_MODEL, n_classes=Config.N_CLASSES,
                  temperature=0.07,
-                 class_boost=(1.4, 1.3, 1.8, 2.0)):
+                 class_boost=(1.0, 1.3, 1.8, 2.0)):
         super().__init__()
         self.prototypes  = nn.Parameter(torch.randn(n_classes, d_model))
         self.temperature = nn.Parameter(torch.tensor(temperature))
@@ -109,8 +100,7 @@ def _try_load_ast(name: str) -> Tuple[nn.Module, bool]:
     try:
         from transformers import ASTModel
         print(f"[Model] Loading pretrained AST: {name}")
-        m = ASTModel.from_pretrained(name)
-        return m, True
+        return ASTModel.from_pretrained(name), True
     except Exception as e:
         print(f"[Model] AST unavailable ({e}). Using LightTransformer.")
         return None, False
@@ -162,7 +152,6 @@ class MRAST(nn.Module):
         else:
             self.backbone = LightTransformerEncoder()
             self.use_ast  = False
-            self.ast_norm = nn.Identity() 
 
         self.pag = PAGAttention()
 
