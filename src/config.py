@@ -1,38 +1,27 @@
-"""
-config.py — MR-AST stable
-Retour aux valeurs de l'article de référence (AST+SAM).
-Seules corrections validées conservées.
-
-Ce qui était cassé dans les tentatives précédentes :
-  - SoftRecallLoss Normal_weight=1.0  → modèle ignore Normal (1.3% recall)
-  - Label smoothing 0.10              → perturbe convergence ASL
-  - VAL_RATIO=0.25                    → trop peu de données train
-  - OVERSAMPLE modifié                → biais incompatible avec la loss
-
-Solution : ASL + CBFL uniquement, oversample original, pas de label smoothing.
-"""
-
 import os
 import torch
 
 
 class Config:
     # ─── Paths ────────────────────────────────────────────────────────────────
-    DATA_DIR   = "/kaggle/input/respiratory-sound-database/Respiratory_Sound_Database/Respiratory_Sound_Database/audio_and_txt_files"
-    SPLIT_FILE = "/kaggle/working/ICBHI_challenge_train_test.txt"
+    DATA_DIR   = "/kaggle/input/datasets/amalhajlarbi/icbhi-final-database/ICBHI_final_database"
+    SPLIT_FILE = "/kaggle/input/datasets/amalhajlarbi/icbhi-final-database/ICBHI_challenge_train_test.txt"
     OUTPUT_DIR = "/kaggle/working/outputs"
     CACHE_DIR  = "/kaggle/working/cache"
 
     # ─── Audio ────────────────────────────────────────────────────────────────
-    SAMPLE_RATE         = 16000
-    DURATION            = 8
-    N_SAMPLES           = SAMPLE_RATE * DURATION
-    N_FFT               = 1024
-    HOP_LENGTH          = 128
-    N_MELS              = 128
-    F_MIN               = 50.0
-    F_MAX               = 8000.0
-    N_MFCC              = 40
+    SAMPLE_RATE = 16000
+    DURATION    = 8
+    N_SAMPLES   = SAMPLE_RATE * DURATION
+
+    N_FFT      = 1024
+    HOP_LENGTH = 128
+    N_MELS     = 128
+    F_MIN      = 50.0
+    F_MAX      = 8000.0
+    N_MFCC     = 40
+
+    # BUGFIX: 84 bins max pour sr=16000
     N_CQT_BINS          = 84
     CQT_BINS_PER_OCTAVE = 12
     SPEC_TIME           = 313
@@ -41,58 +30,55 @@ class Config:
     CLASSES    = ["Normal", "Crackle", "Wheeze", "Both"]
     N_CLASSES  = 4
     CLASS_FREQ = [0.5286, 0.2703, 0.1284, 0.0727]
-    TEST_FOLD  = "test"
+    OVERSAMPLE = {0: 1, 1: 2, 2: 4, 3: 6}
 
     # ─── Model ────────────────────────────────────────────────────────────────
     D_MODEL        = 768
-    DROPOUT        = 0.30
+    DROPOUT        = 0.45
     AST_PRETRAINED = "MIT/ast-finetuned-audioset-10-10-0.4593"
 
     # ─── Training ─────────────────────────────────────────────────────────────
-    SEED          = 42
-    EPOCHS        = 50
-    WARMUP_EPOCHS = 5
-    BATCH_SIZE    = 16
-    GRAD_ACCUM    = 2                   # batch effectif = 32
-    NUM_WORKERS   = 2
-    VAL_RATIO     = 0.15               # article original
+    SEED                = 42
+    EPOCHS              = 50
+    WARMUP_EPOCHS       = 5
+    EARLY_STOP_PATIENCE = 12
+    BATCH_SIZE          = 8
+    GRAD_ACCUM          = 4   
+    NUM_WORKERS         = 2
 
-    # Optimizer
-    LR_BASE      = 3e-5
-    LR_WARMUP    = 1e-6
-    LR_BACKBONE  = 3e-6
-    WEIGHT_DECAY = 1e-4
-    GRAD_CLIP    = 1.0
+    # LR 
+    LR_BASE     = 2e-5
+    LR_BACKBONE = 3e-6
+    LR_WARMUP   = 1e-6
+    WEIGHT_DECAY = 2e-4
 
-    # ASAM
-    RHO_ASAM = 0.5
-    ETA_ASAM = 0.01
+    # ─── ASAM DÉSACTIVÉ ───────────────────────
+    USE_ASAM  = False 
+    RHO_ASAM  = 0.05
+    ETA_ASAM  = 0.01
 
-    # ─── Loss — ASL + CBFL uniquement ────────────────────────────────────────
-    W_ASL    = 0.60
-    W_CBFL   = 0.25
-    W_PROTO  = 0.00
-    W_SOFT_RECALL = 0.20                    
+    # Gradient clipping strict pour remplacer la stabilisation d'ASAM
+    GRAD_CLIP = 0.5     # coupe tous les gradients > 0.5
 
-    GAMMA_NEG       = 3
-    FOCAL_GAMMA     = 2.0
-    LABEL_SMOOTHING = 0.0              # désactivé
+    # ─── Loss ─────────────────────────────────────────────────────────────────
+    W_ASL         = 0.70
+    W_CBFL        = 0.30
+    W_PROTO       = 0.00
+    W_SOFT_RECALL = 0.00   # bugué, supprimé
 
-    # Oversampling article original
-    OVERSAMPLE = {0: 2, 1: 2, 2: 4, 3: 6}
+    GAMMA_NEG   = 4
+    GAMMA_POS   = 0        # NE PAS pénaliser les vrais positifs
+    FOCAL_GAMMA = 2.0
 
-    # Early stopping
-    PATIENCE            = 10
-    EARLY_STOP_PATIENCE = 10
+    # ─── Threshold ────────────────────────────────────────────────────────────
+    THRESHOLD_BETA = 2.0
 
-    # Threshold
-    THRESHOLD_BETA        = 1.0
+    # ─── Curriculum ───────────────────────────────────────────────────────────
     CURRICULUM_HARD_EPOCH = 10
 
     # ─── Misc ─────────────────────────────────────────────────────────────────
-    DEVICE       = "cuda" if torch.cuda.is_available() else "cpu"
-    USE_AMP      = True
-    SAVE_BEST_BY = "recall"
+    DEVICE  = "cuda" if torch.cuda.is_available() else "cpu"
+    USE_AMP = True
 
     @classmethod
     def make_dirs(cls):
