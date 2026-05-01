@@ -114,6 +114,24 @@ def set_lr(optimizer, lr):
         g["lr"] = lr
 
 
+def _unfreeze_top_layers(model, n_layers: int):
+    """
+    Dégèle les n_layers dernières couches du backbone AST.
+    Le reste reste gelé — dégel progressif pour réduire l'overfitting.
+    """
+    if not getattr(model, "use_ast", False):
+        model.freeze_backbone(freeze=False)
+        return
+    # Geler tout d'abord
+    for p in model.backbone.parameters():
+        p.requires_grad = False
+    # Puis dégeler les n dernières couches transformer
+    layers = list(model.backbone.layer)
+    for layer in layers[-n_layers:]:
+        for p in layer.parameters():
+            p.requires_grad = True
+
+
 # ─── Entraînement principal ───────────────────────────────────────────────────
 
 def train(data_dir=Config.DATA_DIR, split_file=Config.SPLIT_FILE,
@@ -158,9 +176,16 @@ def train(data_dir=Config.DATA_DIR, split_file=Config.SPLIT_FILE,
     # Loss
     criterion = MRASTLoss()
 
-    # OPTIMIZER : AdamW pur, sans ASAM
+    # ANTI-OVERFITTING: weight decay différencié par groupe de paramètres
+    # Backbone: WD fort (5e-4) → moins d'overfitting sur les poids pré-entraînés
+    # Head/autres: WD modéré (1e-4) → la tête peut s'adapter plus librement
     param_groups = model.get_param_groups(Config.LR_BASE, Config.LR_BACKBONE)
-    optimizer    = torch.optim.AdamW(param_groups, weight_decay=Config.WEIGHT_DECAY)
+    for g in param_groups:
+        if g["lr"] == Config.LR_BACKBONE:
+            g["weight_decay"] = Config.WEIGHT_DECAY      # 5e-4 pour le backbone
+        else:
+            g["weight_decay"] = Config.WEIGHT_DECAY / 5  # 1e-4 pour la tête
+    optimizer = torch.optim.AdamW(param_groups)
 
     # Scheduler cosine
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
@@ -194,19 +219,29 @@ def train(data_dir=Config.DATA_DIR, split_file=Config.SPLIT_FILE,
     for epoch in range(start_epoch, epochs + 1):
         t0 = time.time()
 
-        # Warmup LR + gestion freeze backbone
+        # Warmup LR + dégel progressif du backbone
         if epoch <= Config.WARMUP_EPOCHS:
             lr = Config.LR_WARMUP + (Config.LR_BASE - Config.LR_WARMUP) * \
                  epoch / Config.WARMUP_EPOCHS
             set_lr(optimizer, lr)
         else:
+            # ANTI-OVERFITTING: dégel progressif par couches (pas tout d'un coup)
+            # epoch = WARMUP+1 → dégel 2 dernières couches seulement
+            # epoch = WARMUP+3 → dégel 4 dernières couches
+            # epoch = WARMUP+6 → dégel tout le backbone
             if epoch == Config.WARMUP_EPOCHS + 1:
+                _unfreeze_top_layers(model, n_layers=2)
+                logger.info("[Model] Backbone: 2 dernières couches dégelées")
+            elif epoch == Config.WARMUP_EPOCHS + 3:
+                _unfreeze_top_layers(model, n_layers=4)
+                logger.info("[Model] Backbone: 4 dernières couches dégelées")
+            elif epoch == Config.WARMUP_EPOCHS + 6:
                 model.freeze_backbone(freeze=False)
-                logger.info("[Model] Backbone dégelé")
+                logger.info("[Model] Backbone: toutes les couches dégelées")
             scheduler.step()
 
-        if epoch == Config.CURRICULUM_HARD_EPOCH:
-            logger.info("[Curriculum] Switching to hard examples (full dataset)")
+        # Curriculum supprimé — le switch brutal à ep19 aggravait l'overfitting
+        # (gap train/val passait de 0.31 → 0.47 immédiatement après)
 
         # Train
         train_m = train_epoch(model, train_loader, criterion, optimizer,
