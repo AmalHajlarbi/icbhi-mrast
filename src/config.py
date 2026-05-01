@@ -1,3 +1,29 @@
+"""
+config.py v4 — Suppression définitive d'ASAM (cause NaN dans tous les runs)
+
+HISTORIQUE :
+  Run 1 : ASAM RHO=0.50 -> NaN epoch 7, puis overfitting
+  Run 2 : ASAM RHO=0.05 -> convergence trop lente (loss stagne à 3.1)
+  Run 3 : ASAM RHO=0.15 -> NaN epoch 13 (explosion soudaine)
+  Run 4 : AdamW pur, pas de ASAM -> objectif Se > 68%
+
+BILAN : ASAM cause des explosions numériques sur ICBHI.
+        Le papier de référence AST+SAM utilise SAM (pas ASAM) avec RHO=0.05.
+        On revient à AdamW standard avec grad clipping strict.
+
+CE QUI MARCHE (gardé du run 3) :
+  ✓ LR_BASE=2e-5  (loss descendait correctement)
+  ✓ OVERSAMPLE {0:1,1:2,2:4,3:6}  (Se et Sp montaient)
+  ✓ DROPOUT=0.45  (régularisation overfitting)
+  ✓ GAMMA_POS=0   (ASL standard recall)
+
+MODIFICATIONS v4 :
+  - USE_ASAM=False  -> AdamW pur (fin des NaN)
+  - GRAD_CLIP=0.5   -> clipping agressif pour stabilité
+  - EPOCHS=50       -> temps pour converger sans NaN
+  - EARLY_STOP_PATIENCE=12  -> plus patient
+"""
+
 import os
 import torch
 
@@ -14,85 +40,71 @@ class Config:
     DURATION    = 8
     N_SAMPLES   = SAMPLE_RATE * DURATION
 
-    # FIX #1: hop_length augmenté (256) pour éviter les artefacts de resize
-    # et réduire la dimension temporelle → moins de padding nécessaire
     N_FFT      = 1024
-    HOP_LENGTH = 256          # CHANGÉ: 128 → 256
+    HOP_LENGTH = 128
     N_MELS     = 128
     F_MIN      = 50.0
-    F_MAX      = 2000.0       # CHANGÉ: 8000 → 2000 Hz (sons respiratoires <2kHz)
-
-    # FIX #2: MFCC réduit — le delta2 ajoute du bruit plus que du signal
+    F_MAX      = 8000.0
     N_MFCC     = 40
-    # SPEC_TIME recalculé: 16000*8 / 256 + 1 = 501
-    SPEC_TIME  = 501          # CHANGÉ: 313 → 501
 
-    # CQT supprimé du pipeline principal (trop lent, bénéfice marginal)
-    # Gardé en config pour compatibilité backward
+    # BUGFIX: 84 bins max pour sr=16000
     N_CQT_BINS          = 84
     CQT_BINS_PER_OCTAVE = 12
+    SPEC_TIME           = 313
 
     # ─── Dataset ──────────────────────────────────────────────────────────────
     CLASSES    = ["Normal", "Crackle", "Wheeze", "Both"]
     N_CLASSES  = 4
     CLASS_FREQ = [0.5286, 0.2703, 0.1284, 0.0727]
 
-    # FIX #3: Oversampling plus agressif pour les classes rares
-    # Both (7.4%) → ×8, Wheeze (14%) → ×5, Crackle → ×2
-    OVERSAMPLE = {0: 1, 1: 2, 2: 5, 3: 8}  # CHANGÉ
+    # Run 3 confirmait : OVERSAMPLE fonctionne (Se et Sp montaient)
+    # Après oversample : Normal=24%, Crackle=27%, Wheeze=27%, Both=21%
+    OVERSAMPLE = {0: 1, 1: 2, 2: 4, 3: 6}
 
     # ─── Model ────────────────────────────────────────────────────────────────
     D_MODEL        = 768
-    DROPOUT        = 0.3       # CHANGÉ: 0.45 → 0.3 (moins agressif, le modèle underfitte)
+    DROPOUT        = 0.45
     AST_PRETRAINED = "MIT/ast-finetuned-audioset-10-10-0.4593"
-
-    # FIX #4: Architecture simplifiée — supprimer MFCC+CQT branches
-    # On n'utilise que le MEL pour l'AST (qui attend des spectrogrammes mel)
-    USE_MEL_ONLY = True       # NOUVEAU: plus simple et plus performant
 
     # ─── Training ─────────────────────────────────────────────────────────────
     SEED                = 42
-    EPOCHS              = 80   # CHANGÉ: 50 → 80
-    WARMUP_EPOCHS       = 3    # CHANGÉ: 5 → 3 (moins de warmup = plus de finetuning)
-    EARLY_STOP_PATIENCE = 15   # CHANGÉ: 12 → 15
-    BATCH_SIZE          = 16   # CHANGÉ: 8 → 16 (T4 peut gérer)
-    GRAD_ACCUM          = 2    # CHANGÉ: 4 → 2 (batch effectif = 32)
+    EPOCHS              = 50
+    WARMUP_EPOCHS       = 5
+    EARLY_STOP_PATIENCE = 12
+    BATCH_SIZE          = 8
+    GRAD_ACCUM          = 4    # batch effectif = 32
     NUM_WORKERS         = 2
 
-    # FIX #5: LR ajusté — backbone peut apprendre plus vite
-    LR_BASE     = 3e-5         # CHANGÉ: 2e-5 → 3e-5
-    LR_BACKBONE = 5e-6         # CHANGÉ: 3e-6 → 5e-6
+    # LR validé au run 3 (loss descendait de 2.01 -> 1.31 en 12 epochs)
+    LR_BASE     = 2e-5
+    LR_BACKBONE = 3e-6
     LR_WARMUP   = 1e-6
-    WEIGHT_DECAY = 1e-4        # CHANGÉ: 2e-4 → 1e-4
+    WEIGHT_DECAY = 2e-4
 
-    GRAD_CLIP = 1.0            # CHANGÉ: 0.5 → 1.0 (moins restrictif)
+    # ─── ASAM DÉSACTIVÉ (cause NaN dans tous les runs) ───────────────────────
+    USE_ASAM  = False   # ← LA CORRECTION PRINCIPALE
+    # Gardé pour compatibilité mais ignoré si USE_ASAM=False
+    RHO_ASAM  = 0.05
+    ETA_ASAM  = 0.01
+
+    # Gradient clipping strict pour remplacer la stabilisation d'ASAM
+    GRAD_CLIP = 0.5     # coupe tous les gradients > 0.5
 
     # ─── Loss ─────────────────────────────────────────────────────────────────
-    # FIX #6: SoftRecallLoss réactivée et pondérée correctement
-    W_ASL         = 0.40       # CHANGÉ: 0.70 → 0.40
-    W_CBFL        = 0.20       # CHANGÉ: 0.30 → 0.20
+    W_ASL         = 0.70
+    W_CBFL        = 0.30
     W_PROTO       = 0.00
-    W_SOFT_RECALL = 0.40       # CHANGÉ: 0.00 → 0.40 (clé pour augmenter recall)
+    W_SOFT_RECALL = 0.00   # bugué, supprimé
 
     GAMMA_NEG   = 4
-    GAMMA_POS   = 0
+    GAMMA_POS   = 0        # NE PAS pénaliser les vrais positifs
     FOCAL_GAMMA = 2.0
-
-    # FIX #7: class weights fortement biaisés vers les classes rares
-    # Normal=0.2, Crackle=1.0, Wheeze=2.0, Both=4.0
-    RECALL_CLASS_WEIGHTS = (0.2, 1.0, 2.0, 4.0)  # NOUVEAU
 
     # ─── Threshold ────────────────────────────────────────────────────────────
     THRESHOLD_BETA = 2.0
 
-    # ─── Augmentation ─────────────────────────────────────────────────────────
-    # FIX #8: mixup inter-classe désactivé (introduit confusion)
-    # Garder seulement intra-classe avec alpha plus faible
-    MIXUP_PROB  = 0.4          # CHANGÉ: 0.3 → 0.4
-    MIXUP_ALPHA = 0.2          # CHANGÉ: 0.4 → 0.2 (mélange plus doux)
-
-    # ─── Curriculum supprimé ──────────────────────────────────────────────────
-    # Le "curriculum" actuel ne fait rien de concret → supprimé
+    # ─── Curriculum ───────────────────────────────────────────────────────────
+    CURRICULUM_HARD_EPOCH = 10
 
     # ─── Misc ─────────────────────────────────────────────────────────────────
     DEVICE  = "cuda" if torch.cuda.is_available() else "cpu"
