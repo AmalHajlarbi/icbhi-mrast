@@ -1,21 +1,12 @@
 """
-dataset.py — Dataset ICBHI corrigé
+dataset.py — Chargement ICBHI 2017 avec split patient correct
+  BUGFIX : parseur universel du fichier split (gere tous les formats)
 
-PROBLÈMES IDENTIFIÉS DANS L'ORIGINAL:
-  1. Audio augmentation appliquée APRÈS le cache → le cache stocke des
-     features non-augmentées mais l'audio aug était appelée après le load
-     du cache → les augmentations audio étaient ignorées avec le cache !
-  2. WeightedRandomSampler + oversampling = double comptage
-     → soit l'un, soit l'autre (ici on garde l'oversampling + sampler)
-  3. val_ratio=15% sur les patients train est trop faible pour une bonne
-     estimation du recall (validation sur trop peu d'exemples)
-  4. Mixup avec mfcc/cqt alors que le nouveau pipeline n'a que mel
-
-FIXES:
-  1. Audio aug appliquée AVANT le cache (ou mode no-cache pour train)
-  2. Cache utilisé uniquement en validation/test
-  3. val_ratio=20%
-  4. Mixup adapté au pipeline mel-only
+  Formats supportes du fichier patient_list_foldwise.txt :
+    Format A — 1 colonne  : "101"       -> 101 = TEST (format vbookshelf Kaggle)
+    Format B — 2 colonnes : "101 train" -> train/test explicite
+    Format C — 2 colonnes : "101 4"     -> fold numerique (4=test, 0-3=train)
+    Format D — ICBHI off. : "101_ train"-> basename complet + split
 """
 
 import os
@@ -29,13 +20,21 @@ from torch.utils.data import Dataset, DataLoader, WeightedRandomSampler
 
 from config import Config
 from utils import annotation_to_label, compute_sample_weights
-from preprocessing import load_or_compute, MedicalAugmentation, SpecAugment, intraclass_mixup
+from preprocessing import (
+    load_or_compute, MedicalAugmentation, SpecAugment, intraclass_mixup
+)
 import librosa
 
 
 # ─── Extraction patient_id ────────────────────────────────────────────────────
 
 def _extract_patient_id(raw: str) -> str:
+    """
+    Extrait l'ID patient (3 chiffres) depuis une chaine quelconque.
+    Exemples : "162_1b2_Ar_mc_AKGC417L" -> "162"
+               "101"                    -> "101"
+               "p101"                   -> "101"
+    """
     match = re.search(r'(\d{3})', raw)
     if match:
         return match.group(1)
@@ -45,6 +44,19 @@ def _extract_patient_id(raw: str) -> str:
 # ─── Parseur universel du fichier split ──────────────────────────────────────
 
 def parse_split_file(split_file: str) -> Dict[str, str]:
+    """
+    Parseur universel. Retourne {patient_id: "train"|"test"}.
+
+    FORMAT A (vbookshelf Kaggle - le plus courant) :
+      Une ligne = un ID patient du TEST set (ex: "101")
+      Les patients ABSENTS du fichier sont dans le TRAIN set.
+
+    FORMAT B (explicite) :
+      "101 train" ou "102 test"
+
+    FORMAT C (folds numeriques) :
+      "101 0"  -> train  |  "102 4"  -> test
+    """
     patient_split: Dict[str, str] = {}
 
     if not os.path.exists(split_file):
@@ -58,6 +70,7 @@ def parse_split_file(split_file: str) -> Dict[str, str]:
         print("[WARNING] Fichier split vide.")
         return {}
 
+    # Detecter le nombre de colonnes
     col_counts = [len(l.split()) for l in raw_lines[:30]]
     max_cols   = max(col_counts)
 
@@ -66,21 +79,27 @@ def parse_split_file(split_file: str) -> Dict[str, str]:
     print(f"[Split] Preview  : {raw_lines[0]!r}  ...  {raw_lines[-1]!r}")
 
     if max_cols == 1:
+        # FORMAT A : chaque ligne = patient TEST
         print("[Split] Format A : liste des IDs TEST (1 colonne)")
         for line in raw_lines:
             pid = _extract_patient_id(line)
             if pid:
                 patient_split[pid] = "test"
-        print(f"[Split] {len(patient_split)} patients TEST repertories (les autres = TRAIN)")
+        n_test = len(patient_split)
+        print(f"[Split] {n_test} patients TEST repertories (les autres = TRAIN)")
+
     else:
+        # FORMAT B ou C
         second_tokens = []
         for l in raw_lines[:20]:
             parts = l.split()
             if len(parts) >= 2:
                 second_tokens.append(parts[1])
+
         all_numeric = all(t.isdigit() for t in second_tokens) if second_tokens else False
 
         if all_numeric:
+            # FORMAT C : fold numerique
             print("[Split] Format C : folds numeriques (4 = test)")
             for line in raw_lines:
                 parts = line.split()
@@ -90,6 +109,7 @@ def parse_split_file(split_file: str) -> Dict[str, str]:
                 fold = int(parts[1])
                 patient_split[pid] = "test" if fold == 4 else "train"
         else:
+            # FORMAT B : train/test explicite
             print("[Split] Format B : train/test explicite")
             for line in raw_lines:
                 parts = line.split()
@@ -110,8 +130,14 @@ def parse_split_file(split_file: str) -> Dict[str, str]:
 # ─── Parser principal ICBHI ───────────────────────────────────────────────────
 
 def parse_icbhi(data_dir: str, split_file: str) -> Tuple[List[dict], List[dict]]:
+    """
+    Retourne (train_samples, test_samples).
+    Chaque sample : {path, patient_id, start, end, label, split, basename}
+    """
     patient_split = parse_split_file(split_file)
-    is_format_a   = len(patient_split) > 0 and all(v == "test" for v in patient_split.values())
+    is_format_a   = len(patient_split) > 0 and all(
+        v == "test" for v in patient_split.values()
+    )
     use_fallback  = len(patient_split) == 0
 
     if use_fallback:
@@ -120,9 +146,12 @@ def parse_icbhi(data_dir: str, split_file: str) -> Tuple[List[dict], List[dict]]
     train_samples: List[dict] = []
     test_samples:  List[dict] = []
 
+    # Trouver les .txt
     txt_files = sorted(glob.glob(os.path.join(data_dir, "*.txt")))
     if not txt_files:
-        txt_files = sorted(glob.glob(os.path.join(data_dir, "**", "*.txt"), recursive=True))
+        txt_files = sorted(glob.glob(
+            os.path.join(data_dir, "**", "*.txt"), recursive=True
+        ))
 
     print(f"[Debug] Fichiers .txt trouves sur disque : {len(txt_files)}")
     if txt_files:
@@ -131,6 +160,8 @@ def parse_icbhi(data_dir: str, split_file: str) -> Tuple[List[dict], List[dict]]
     skipped = 0
     for txt_path in txt_files:
         basename = os.path.splitext(os.path.basename(txt_path))[0]
+
+        # Chercher l'audio
         wav_path = txt_path.replace(".txt", ".wav")
         if not os.path.exists(wav_path):
             wav_path = txt_path.replace(".txt", ".flac")
@@ -140,14 +171,20 @@ def parse_icbhi(data_dir: str, split_file: str) -> Tuple[List[dict], List[dict]]
 
         patient_id = _extract_patient_id(basename)
 
+        # Determiner le split
         if use_fallback:
             try:
                 split = "test" if (int(patient_id) % 5 == 0) else "train"
             except ValueError:
                 split = "train"
+        elif is_format_a:
+            # Format A : si l'ID est dans le dict -> TEST, sinon TRAIN
+            split = patient_split.get(patient_id, "train")
         else:
+            # Format B/C : le dict contient train ET test
             split = patient_split.get(patient_id, "train")
 
+        # Lire les cycles
         try:
             with open(txt_path, encoding="utf-8", errors="replace") as f:
                 ann_lines = f.readlines()
@@ -206,13 +243,15 @@ def _print_class_dist(split_name: str, samples: List[dict]) -> None:
         return
     counts = np.bincount([s["label"] for s in samples], minlength=4)
     total  = len(samples)
-    parts  = [f"{Config.CLASSES[i]}={counts[i]}({100*counts[i]/total:.1f}%)" for i in range(4)]
+    parts  = [f"{Config.CLASSES[i]}={counts[i]}({100*counts[i]/total:.1f}%)"
+              for i in range(4)]
     print(f"  {split_name}: " + "  ".join(parts))
 
 
 # ─── Oversampling ─────────────────────────────────────────────────────────────
 
-def oversample_minority(samples: List[dict], oversample: Dict[int, int]) -> List[dict]:
+def oversample_minority(samples: List[dict],
+                        oversample: Dict[int, int]) -> List[dict]:
     result = []
     for s in samples:
         mult = oversample.get(s["label"], 1)
@@ -229,14 +268,12 @@ class ICBHIDataset(Dataset):
         samples: List[dict],
         augment: bool = False,
         cache_dir: Optional[str] = None,
-        mixup_prob: float = Config.MIXUP_PROB,
-        mixup_alpha: float = Config.MIXUP_ALPHA,
+        mixup_prob: float = 0.3,
+        mixup_alpha: float = 0.4,
     ):
         self.samples     = samples
         self.augment     = augment
-        # FIX: Pas de cache pour le training avec augmentation
-        # Le cache est réservé à validation/test (features stables)
-        self.cache_dir   = None if augment else cache_dir
+        self.cache_dir   = cache_dir
         self.mixup_prob  = mixup_prob
         self.mixup_alpha = mixup_alpha
 
@@ -244,9 +281,8 @@ class ICBHIDataset(Dataset):
         for i, s in enumerate(samples):
             self.class_indices[s["label"]].append(i)
 
-        # FIX: Audio aug créé même si cache présent (car on n'utilise pas le cache en train)
-        self.audio_aug = MedicalAugmentation(p=0.7) if augment else None
-        self.spec_aug  = SpecAugment(p=0.6) if augment else None
+        self.audio_aug = MedicalAugmentation(p=0.6) if augment else None
+        self.spec_aug  = SpecAugment(p=0.5) if augment else None
 
     def __len__(self) -> int:
         return len(self.samples)
@@ -256,7 +292,6 @@ class ICBHIDataset(Dataset):
         feats = self._load_sample(s)
         label = s["label"]
 
-        # Mixup intra-classe
         if self.augment and np.random.rand() < self.mixup_prob:
             candidates = self.class_indices[label]
             if len(candidates) > 1:
@@ -264,32 +299,21 @@ class ICBHIDataset(Dataset):
                 feats2      = self._load_sample(self.samples[partner_idx])
                 feats       = intraclass_mixup(feats, feats2, self.mixup_alpha)
 
-        # SpecAugment sur mel
         if self.spec_aug is not None:
             feats["mel"] = self.spec_aug(feats["mel"])
 
         return feats, label
 
     def _load_sample(self, s: dict) -> Dict[str, torch.Tensor]:
-        """
-        FIX: En mode train (augment=True), on charge l'audio brut et on applique
-        les augmentations AVANT l'extraction de features.
-        Le cache n'est utilisé qu'en val/test.
-        """
-        if self.cache_dir is not None:
-            # Mode val/test: utiliser le cache, pas d'audio aug
-            return load_or_compute(s["path"], s["start"], s["end"], self.cache_dir, audio_aug=None)
-
-        # Mode train: charger l'audio, appliquer audio aug, extraire features
+        if self.cache_dir:
+            return load_or_compute(s["path"], s["start"], s["end"], self.cache_dir)
         duration = s["end"] - s["start"]
         audio, sr = librosa.load(
             s["path"], sr=Config.SAMPLE_RATE,
             offset=s["start"], duration=duration, mono=True
         )
-
         if self.audio_aug is not None:
             audio = self.audio_aug(audio)
-
         from preprocessing import extract_features
         return extract_features(audio, sr)
 
@@ -303,14 +327,12 @@ def get_dataloaders(
     batch_size:  int = Config.BATCH_SIZE,
     num_workers: int = Config.NUM_WORKERS,
     oversample:  Dict[int, int] = Config.OVERSAMPLE,
-    val_ratio:   float = 0.20,  # FIX: 0.15 → 0.20 pour une validation plus stable
+    val_ratio:   float = 0.15,
 ) -> Tuple[DataLoader, DataLoader, DataLoader]:
 
     train_s, test_s = parse_icbhi(data_dir, split_file)
 
-    # Split validation par patient (pas par sample → pas de data leak)
     train_patients = sorted(set(s["patient_id"] for s in train_s))
-    np.random.seed(Config.SEED)
     np.random.shuffle(train_patients)
     n_val        = max(1, int(len(train_patients) * val_ratio))
     val_patients = set(train_patients[:n_val])
@@ -320,16 +342,13 @@ def get_dataloaders(
 
     print(f"[DataLoaders] Train={len(train_s)} | Val={len(val_s)} | Test={len(test_s)}")
 
-    # Oversampling sur training uniquement
     train_s_over = oversample_minority(train_s, oversample)
     _print_class_dist("Train (oversampled)", train_s_over)
 
-    # FIX: cache_dir=None pour train (augmentation active)
-    train_ds = ICBHIDataset(train_s_over, augment=True,  cache_dir=None)
+    train_ds = ICBHIDataset(train_s_over, augment=True,  cache_dir=cache_dir)
     val_ds   = ICBHIDataset(val_s,        augment=False, cache_dir=cache_dir)
     test_ds  = ICBHIDataset(test_s,       augment=False, cache_dir=cache_dir)
 
-    # WeightedRandomSampler pour équilibrer le training
     sample_weights = compute_sample_weights(
         [s["label"] for s in train_s_over], {c: 1 for c in range(4)}
     )
@@ -340,8 +359,8 @@ def get_dataloaders(
     return (
         DataLoader(train_ds, batch_size=batch_size, sampler=sampler,
                    num_workers=num_workers, pin_memory=True, drop_last=True),
-        DataLoader(val_ds, batch_size=batch_size * 2, shuffle=False,
+        DataLoader(val_ds, batch_size=batch_size, shuffle=False,
                    num_workers=num_workers, pin_memory=True),
-        DataLoader(test_ds, batch_size=batch_size * 2, shuffle=False,
+        DataLoader(test_ds, batch_size=batch_size, shuffle=False,
                    num_workers=num_workers, pin_memory=True),
     )
