@@ -56,7 +56,7 @@ class Config:
 
     # Run 3 confirmait : OVERSAMPLE fonctionne (Se et Sp montaient)
     # Après oversample : Normal=24%, Crackle=27%, Wheeze=27%, Both=21%
-    OVERSAMPLE = {0: , 1: 2, 2: 3, 3: 5}
+    OVERSAMPLE = {0: 1 , 1: 2, 2: 3, 3: 5}
 
     # ─── Model ────────────────────────────────────────────────────────────────
     D_MODEL        = 768
