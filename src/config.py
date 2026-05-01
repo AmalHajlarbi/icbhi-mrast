@@ -66,7 +66,7 @@ class Config:
     # ─── Training ─────────────────────────────────────────────────────────────
     SEED                = 42
     EPOCHS              = 50
-    WARMUP_EPOCHS       = 10
+    WARMUP_EPOCHS       = 8
     EARLY_STOP_PATIENCE = 20
     BATCH_SIZE          = 8
     GRAD_ACCUM          = 4    # batch effectif = 32
