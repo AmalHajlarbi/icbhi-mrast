@@ -47,11 +47,9 @@ def get_predictions(
 
     for feats, labels in loader:
         mel  = feats["mel"].to(device)
-        mfcc = feats["mfcc"].to(device)
-        cqt  = feats["cqt"].to(device)
 
         with autocast("cuda", enabled=Config.USE_AMP):
-            logits, _ = model(mel, mfcc, cqt)
+            logits, _ = model(mel)
 
         probs = torch.softmax(logits, dim=1).cpu().numpy()
         all_probs.append(probs)
