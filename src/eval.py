@@ -47,9 +47,11 @@ def get_predictions(
 
     for feats, labels in loader:
         mel  = feats["mel"].to(device)
+        mfcc = feats["mfcc"].to(device)
+        cqt  = feats["cqt"].to(device)
 
         with autocast("cuda", enabled=Config.USE_AMP):
-            logits, _ = model(mel)
+            logits, _ = model(mel, mfcc, cqt)
 
         probs = torch.softmax(logits, dim=1).cpu().numpy()
         all_probs.append(probs)
@@ -146,7 +148,13 @@ def optimize_thresholds(
     beta:   float = Config.THRESHOLD_BETA,
     n_grid: int   = 80,
 ) -> List[float]:
+    """
+    Grid search sur les seuils par classe pour maximiser le F-beta score (β=2).
+    Approche séquentielle : optimise un seuil à la fois en fixant les autres.
 
+    Retourne : list de seuils [Normal, Crackle, Wheeze, Both]
+    Typiquement : [0.45, 0.38, 0.28, 0.22]
+    """
     probs, _, labels = get_predictions(model, loader, device, thresholds=None)
     best_thresholds  = [0.5] * Config.N_CLASSES
 
