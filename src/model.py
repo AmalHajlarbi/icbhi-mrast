@@ -115,27 +115,6 @@ def _try_load_ast(name: str) -> Tuple[nn.Module, bool]:
         return None, False
 
 
-# ─── Multi-representation Fusion ─────────────────────────────────────────────
-
-class MultiRepFusion(nn.Module):
-
-    def __init__(self, d_model=Config.D_MODEL):
-        super().__init__()
-        self.branch_weights = nn.Parameter(torch.ones(3) / 3.0)
-        self.cross_attn = nn.MultiheadAttention(
-            d_model, num_heads=8, dropout=0.1, batch_first=True
-        )
-        self.norm = nn.LayerNorm(d_model)
-
-    def forward(self, mel_f, mfcc_f, cqt_f) -> torch.Tensor:
-        w     = torch.softmax(self.branch_weights, dim=0)
-        fused = (w[0]*mel_f + w[1]*mfcc_f + w[2]*cqt_f).permute(0, 2, 1)
-        mel_t  = mel_f.permute(0, 2, 1)
-        mfcc_t = mfcc_f.permute(0, 2, 1)
-        attn_out, _ = self.cross_attn(mel_t, mfcc_t, mfcc_t)
-        return self.norm(fused + 0.3 * attn_out)
-
-
 # ─── MR-AST principal ─────────────────────────────────────────────────────────
 
 class MRAST(nn.Module):
@@ -143,10 +122,7 @@ class MRAST(nn.Module):
     def __init__(self, pretrained: bool = True):
         super().__init__()
 
-        self.mel_branch  = BranchCNN(Config.N_MELS)
-        self.mfcc_branch = BranchCNN(Config.N_MFCC * 3)
-        self.cqt_branch  = BranchCNN(Config.N_CQT_BINS)
-        self.fusion      = MultiRepFusion()
+        self.mel_branch = BranchCNN(Config.N_MELS)
 
         ast_model, ast_ok = _try_load_ast(Config.AST_PRETRAINED) if pretrained else (None, False)
         if ast_ok:
@@ -182,8 +158,7 @@ class MRAST(nn.Module):
         self._init_weights()
 
     def _init_weights(self):
-        for m in [self.mel_branch, self.mfcc_branch, self.cqt_branch,
-                  self.fusion, self.classifier]:
+        for m in [self.mel_branch, self.classifier]:
             for p in m.parameters():
                 if p.dim() > 1:
                     nn.init.xavier_uniform_(p)
@@ -212,13 +187,9 @@ class MRAST(nn.Module):
             return self.ast_norm(self.backbone(x).last_hidden_state)
         return self.backbone(x)
 
-    def forward(self, mel, mfcc, cqt) -> Tuple[torch.Tensor, torch.Tensor]:
-        mel_f  = self.mel_branch(mel)
-        mfcc_f = self.mfcc_branch(mfcc)
-        cqt_f  = self.cqt_branch(cqt)
-
-        fused           = self.fusion(mel_f, mfcc_f, cqt_f)
-        enc             = self._run_backbone(fused)
+    def forward(self, mel) -> Tuple[torch.Tensor, torch.Tensor]:
+        mel_f           = self.mel_branch(mel)
+        enc             = self._run_backbone(mel_f.permute(0, 2, 1))
         attended, proto = self.pag(enc)
         pooled          = attended.mean(dim=1)
         return self.classifier(pooled), proto
