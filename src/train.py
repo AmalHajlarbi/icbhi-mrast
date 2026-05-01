@@ -43,12 +43,10 @@ def train_step(model, batch, criterion, optimizer, scaler, device,
     """
     feats, labels = batch
     mel   = feats["mel"].to(device)
-    mfcc  = feats["mfcc"].to(device)
-    cqt   = feats["cqt"].to(device)
     y     = labels.to(device)
 
     with autocast("cuda", enabled=Config.USE_AMP):
-        logits, proto = model(mel, mfcc, cqt)
+        logits, proto = model(mel)
         loss, bd      = criterion(logits, proto, y)
         loss          = loss / grad_accum
 
@@ -89,11 +87,7 @@ def train_epoch(model, loader, criterion, optimizer, scaler, device, epoch, logg
 
         with torch.no_grad():
             with autocast("cuda", enabled=Config.USE_AMP):
-                logits, _ = model(
-                    feats["mel"].to(device),
-                    feats["mfcc"].to(device),
-                    feats["cqt"].to(device),
-                )
+                logits, _ = model(feats["mel"].to(device))
             preds = torch.argmax(logits, dim=1).cpu().numpy()
             all_preds.extend(preds)
             all_labels.extend(labels.numpy())
