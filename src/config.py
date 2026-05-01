@@ -56,7 +56,7 @@ class Config:
 
     # Run 3 confirmait : OVERSAMPLE fonctionne (Se et Sp montaient)
     # Après oversample : Normal=24%, Crackle=27%, Wheeze=27%, Both=21%
-    OVERSAMPLE = {0: 1, 1: 2, 2: 4, 3: 6}
+    OVERSAMPLE = {0: 2, 1: 2, 2: 4, 3: 6}
 
     # ─── Model ────────────────────────────────────────────────────────────────
     D_MODEL        = 768
@@ -66,8 +66,8 @@ class Config:
     # ─── Training ─────────────────────────────────────────────────────────────
     SEED                = 42
     EPOCHS              = 50
-    WARMUP_EPOCHS       = 5
-    EARLY_STOP_PATIENCE = 12
+    WARMUP_EPOCHS       = 10
+    EARLY_STOP_PATIENCE = 20
     BATCH_SIZE          = 8
     GRAD_ACCUM          = 4    # batch effectif = 32
     NUM_WORKERS         = 2
@@ -101,7 +101,7 @@ class Config:
     THRESHOLD_BETA = 2.0
 
     # ─── Curriculum ───────────────────────────────────────────────────────────
-    CURRICULUM_HARD_EPOCH = 10
+    CURRICULUM_HARD_EPOCH = 20
 
     # ─── Misc ─────────────────────────────────────────────────────────────────
     DEVICE  = "cuda" if torch.cuda.is_available() else "cpu"
