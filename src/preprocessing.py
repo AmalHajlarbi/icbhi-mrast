@@ -1,9 +1,7 @@
 """
-preprocessing.py — Pipeline audio complet
+preprocessing.py — Pipeline audio (MEL uniquement)
   - Cyclic padding (8 s)
   - Mel-Spectrogram (128 mels)
-  - MFCC + Delta + Delta² (40×3 = 120 coefficients)
-  - CQT (96 bins)
   - Normalisation par instance
   - Data augmentation médicalement cohérente
   - Cache optionnel (.npy) pour Kaggle
@@ -56,95 +54,19 @@ def extract_mel(audio: np.ndarray, sr: int = Config.SAMPLE_RATE) -> np.ndarray:
     return normalize_2d(mel_db).astype(np.float32)
 
 
-def extract_mfcc(audio: np.ndarray, sr: int = Config.SAMPLE_RATE) -> np.ndarray:
-    """MFCC + Delta + Delta² → shape (N_MFCC*3, SPEC_TIME)."""
-    mfcc   = librosa.feature.mfcc(y=audio, sr=sr,
-                                   n_mfcc=Config.N_MFCC,
-                                   n_fft=Config.N_FFT,
-                                   hop_length=Config.HOP_LENGTH)
-    delta1 = librosa.feature.delta(mfcc)
-    delta2 = librosa.feature.delta(mfcc, order=2)
-    feat   = np.concatenate([mfcc, delta1, delta2], axis=0)  # (120, T)
-    feat   = resize_time(feat, Config.SPEC_TIME)
-    return normalize_2d(feat).astype(np.float32)
-
-
-def _safe_cqt_bins(n_bins: int, sr: int, fmin: float,
-                    bins_per_octave: int) -> int:
-    """
-    BUGFIX : valide que n_bins ne produit pas de fmax > nyquist.
-    Reduit n_bins automatiquement si necessaire.
-    Formule : fmax = fmin * 2^(n_bins / bins_per_octave)
-    """
-    import math
-    nyquist   = sr / 2.0
-    safe_fmax = nyquist * 0.88          # marge 12% sous le Nyquist
-    max_bins  = int(math.floor(
-        math.log2(safe_fmax / fmin) * bins_per_octave
-    ))
-    if n_bins > max_bins:
-        import warnings
-        warnings.warn(
-            f"[CQT] n_bins={n_bins} -> fmax={fmin * 2**(n_bins/bins_per_octave):.0f} Hz "
-            f"> safe_fmax={safe_fmax:.0f} Hz (sr={sr}). "
-            f"Reduit automatiquement a {max_bins}.",
-            stacklevel=3,
-        )
-        return max_bins
-    return n_bins
-
-
-def extract_cqt(audio: np.ndarray, sr: int = Config.SAMPLE_RATE) -> np.ndarray:
-    """
-    Constant-Q Transform in dB -> shape (N_CQT_BINS, SPEC_TIME).
-
-    BUGFIX applique : n_bins est valide automatiquement contre le Nyquist.
-    - sr=16000 : nyquist=8000 Hz, n_bins=96 donnerait fmax=8372 Hz -> ParameterError
-    - Avec n_bins=84 : fmax=4186 Hz (safe, couvre wheeze <3kHz + crackle <4kHz)
-    """
-    fmin_hz = librosa.note_to_hz("C1")   # ~32.703 Hz
-    n_bins  = _safe_cqt_bins(
-        Config.N_CQT_BINS, sr, fmin_hz, Config.CQT_BINS_PER_OCTAVE
-    )
-    cqt = np.abs(librosa.cqt(
-        y=audio,
-        sr=sr,
-        hop_length=Config.HOP_LENGTH,
-        fmin=fmin_hz,
-        n_bins=n_bins,
-        bins_per_octave=Config.CQT_BINS_PER_OCTAVE,
-    ))
-    cqt_db = librosa.amplitude_to_db(cqt, ref=np.max)
-    # Resize vers N_CQT_BINS si n_bins a ete reduit (pad avec zeros)
-    if cqt_db.shape[0] < Config.N_CQT_BINS:
-        pad = np.full(
-            (Config.N_CQT_BINS - cqt_db.shape[0], cqt_db.shape[1]),
-            cqt_db.min(), dtype=np.float32
-        )
-        cqt_db = np.concatenate([cqt_db, pad], axis=0)
-    cqt_db = resize_time(cqt_db, Config.SPEC_TIME)
-    return normalize_2d(cqt_db).astype(np.float32)
-
-
 def extract_features(audio: np.ndarray,
                      sr: int = Config.SAMPLE_RATE) -> Dict[str, torch.Tensor]:
     """
     Retourne un dict de tenseurs prêts à entrer dans MR-AST.
         mel  : (1, 128, 313)
-        mfcc : (1, 120, 313)
-        cqt  : (1, 96,  313)
     """
     audio = cyclic_pad(audio, Config.N_SAMPLES)
     audio = audio / (np.max(np.abs(audio)) + 1e-8)
 
-    mel  = extract_mel(audio, sr)   # (128, 313)
-    mfcc = extract_mfcc(audio, sr)  # (120, 313)
-    cqt  = extract_cqt(audio, sr)   # (96, 313)
+    mel = extract_mel(audio, sr)   # (128, 313)
 
     return {
-        "mel":  torch.from_numpy(mel).unsqueeze(0),   # (1,128,313)
-        "mfcc": torch.from_numpy(mfcc).unsqueeze(0),  # (1,120,313)
-        "cqt":  torch.from_numpy(cqt).unsqueeze(0),   # (1, 96,313)
+        "mel": torch.from_numpy(mel).unsqueeze(0),   # (1,128,313)
     }
 
 
@@ -164,9 +86,7 @@ def load_or_compute(audio_path: str, start: float, end: float,
         if os.path.exists(cpath):
             data = np.load(cpath)
             return {
-                "mel":  torch.from_numpy(data["mel"]).unsqueeze(0),
-                "mfcc": torch.from_numpy(data["mfcc"]).unsqueeze(0),
-                "cqt":  torch.from_numpy(data["cqt"]).unsqueeze(0),
+                "mel": torch.from_numpy(data["mel"]).unsqueeze(0),
             }
 
     duration = end - start
@@ -179,8 +99,6 @@ def load_or_compute(audio_path: str, start: float, end: float,
         np.savez_compressed(
             cpath,
             mel=feats["mel"].squeeze(0).numpy(),
-            mfcc=feats["mfcc"].squeeze(0).numpy(),
-            cqt=feats["cqt"].squeeze(0).numpy(),
         )
     return feats
 
