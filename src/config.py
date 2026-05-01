@@ -76,7 +76,7 @@ class Config:
     LR_BASE     = 2e-5
     LR_BACKBONE = 1e-6
     LR_WARMUP   = 1e-6
-    WEIGHT_DECAY = 5e-4
+    WEIGHT_DECAY = 1e-4
 
     # ─── ASAM DÉSACTIVÉ (cause NaN dans tous les runs) ───────────────────────
     USE_ASAM  = False   # ← LA CORRECTION PRINCIPALE
