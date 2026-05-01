@@ -1,3 +1,7 @@
+"""
+utils.py — Helpers partagés : seed, logging, checkpoint, métriques rapides
+"""
+ 
 import os
 import random
 import json
@@ -101,7 +105,10 @@ def icbhi_score(sensitivity: float, specificity: float) -> float:
  
 def compute_sample_weights(labels: List[int],
                            oversample: Dict[int, int]) -> List[float]:
-
+    """
+    Compute per-sample weights for WeightedRandomSampler.
+    Combines inverse-frequency weighting with explicit oversampling multipliers.
+    """
     class_counts = np.bincount(labels, minlength=4).astype(float)
     # avoid division by zero
     class_counts = np.where(class_counts == 0, 1, class_counts)
