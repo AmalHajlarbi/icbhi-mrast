@@ -45,12 +45,9 @@ class Config:
     N_MELS     = 128
     F_MIN      = 50.0
     F_MAX      = 8000.0
-    N_MFCC     = 40
 
     # BUGFIX: 84 bins max pour sr=16000
-    N_CQT_BINS          = 84
-    CQT_BINS_PER_OCTAVE = 12
-    SPEC_TIME           = 313
+    SPEC_TIME = 313
 
     # ─── Dataset ──────────────────────────────────────────────────────────────
     CLASSES    = ["Normal", "Crackle", "Wheeze", "Both"]
