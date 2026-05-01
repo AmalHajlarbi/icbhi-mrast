@@ -56,11 +56,11 @@ class Config:
 
     # Run 3 confirmait : OVERSAMPLE fonctionne (Se et Sp montaient)
     # Après oversample : Normal=24%, Crackle=27%, Wheeze=27%, Both=21%
-    OVERSAMPLE = {0: 2, 1: 2, 2: 4, 3: 6}
+    OVERSAMPLE = {0: , 1: 2, 2: 3, 3: 5}
 
     # ─── Model ────────────────────────────────────────────────────────────────
     D_MODEL        = 768
-    DROPOUT        = 0.45
+    DROPOUT        = 0.50
     AST_PRETRAINED = "MIT/ast-finetuned-audioset-10-10-0.4593"
 
     # ─── Training ─────────────────────────────────────────────────────────────
@@ -74,9 +74,9 @@ class Config:
 
     # LR validé au run 3 (loss descendait de 2.01 -> 1.31 en 12 epochs)
     LR_BASE     = 2e-5
-    LR_BACKBONE = 3e-6
+    LR_BACKBONE = 1e-6
     LR_WARMUP   = 1e-6
-    WEIGHT_DECAY = 2e-4
+    WEIGHT_DECAY = 5e-4
 
     # ─── ASAM DÉSACTIVÉ (cause NaN dans tous les runs) ───────────────────────
     USE_ASAM  = False   # ← LA CORRECTION PRINCIPALE
