@@ -129,4 +129,3 @@ def gpu_mem_report() -> str:
     total = torch.cuda.get_device_properties(0).total_memory / 1e9
     return f"GPU mem: {used:.2f}/{total:.2f} GB"
  
- 
