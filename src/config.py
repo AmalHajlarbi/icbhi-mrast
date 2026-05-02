@@ -87,7 +87,7 @@ class Config:
     SEED                = 42
     EPOCHS              = 60
     WARMUP_EPOCHS       = 5    # Réduit : backbone AST déjà pré-entraîné
-    EARLY_STOP_PATIENCE = 18
+    EARLY_STOP_PATIENCE = 25
     BATCH_SIZE          = 16
     GRAD_ACCUM          = 2    # batch effectif = 32
     NUM_WORKERS         = 2
