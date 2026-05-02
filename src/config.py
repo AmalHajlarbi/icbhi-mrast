@@ -56,7 +56,7 @@ class Config:
 
     # Run 3 confirmait : OVERSAMPLE fonctionne (Se et Sp montaient)
     # Après oversample : Normal=24%, Crackle=27%, Wheeze=27%, Both=21%
-    OVERSAMPLE = {0: 2 , 1: 3, 2: 3, 3: 4}
+    OVERSAMPLE = {0: 1, 1: 2, 2: 2, 3: 3}
 
     # ─── Model ────────────────────────────────────────────────────────────────
     D_MODEL        = 768
@@ -69,14 +69,14 @@ class Config:
     WARMUP_EPOCHS       = 8
     EARLY_STOP_PATIENCE = 20
     BATCH_SIZE          = 16
-    GRAD_ACCUM          = 4    # batch effectif = 32
+    GRAD_ACCUM          = 2    # batch effectif = 64
     NUM_WORKERS         = 2
 
     # LR validé au run 3 (loss descendait de 2.01 -> 1.31 en 12 epochs)
     LR_BASE     = 2e-5
-    LR_BACKBONE = 1e-6
+    LR_BACKBONE = 5e-7
     LR_WARMUP   = 1e-6
-    WEIGHT_DECAY = 5e-4
+    WEIGHT_DECAY = 1e-2
 
     # ─── ASAM DÉSACTIVÉ (cause NaN dans tous les runs) ───────────────────────
     USE_ASAM  = False   # ← LA CORRECTION PRINCIPALE
@@ -93,7 +93,7 @@ class Config:
     W_PROTO       = 0.00
     W_SOFT_RECALL = 0.00   # bugué, supprimé
 
-    GAMMA_NEG   = 4
+    GAMMA_NEG   = 5
     GAMMA_POS   = 0        # NE PAS pénaliser les vrais positifs
     FOCAL_GAMMA = 2.0
 
@@ -101,7 +101,7 @@ class Config:
     THRESHOLD_BETA = 2.0
 
     # ─── Curriculum ───────────────────────────────────────────────────────────
-    CURRICULUM_HARD_EPOCH = 25
+    CURRICULUM_HARD_EPOCH = 30
 
     # ─── Misc ─────────────────────────────────────────────────────────────────
     DEVICE  = "cuda" if torch.cuda.is_available() else "cpu"
