@@ -1,5 +1,10 @@
 """
-model.py — Architecture simplifiée centrée sur l'AST (Version Corrigée)
+model.py v5 — Architecture AST avec dropout réduit
+
+MODIFICATIONS v5 :
+  [B] Dropout 0.35 (au lieu de 0.50) dans le classifier
+      => moins d'activations utiles masquées pour les classes rares
+  Reste inchangé : MelProjector, LightTransformerEncoder, pooling, backbone
 """
 
 from typing import Tuple
@@ -8,42 +13,37 @@ import torch.nn as nn
 import torch.nn.functional as F
 from config import Config
 
-# ─── Projection MEL → tokens AST ─────────────────────────────────────────────
+
+# --- Projection MEL -> tokens AST -------------------------------------------
 
 class MelProjector(nn.Module):
-    """
-    Convertit un mel-spectrogram (B, 1, F, T) en séquence de tokens (B, T', D).
-    """
+    """Convertit un mel-spectrogram (B, 1, F, T) en séquence de tokens (B, T', D)."""
+
     def __init__(self, n_mels: int = Config.N_MELS, d_model: int = Config.D_MODEL):
         super().__init__()
         self.cnn = nn.Sequential(
-            # (B, 1, 128, T) → (B, 32, 64, T)
             nn.Conv2d(1, 32, kernel_size=(3, 3), stride=(2, 1), padding=(1, 1), bias=False),
             nn.BatchNorm2d(32),
             nn.GELU(),
-
-            # (B, 32, 64, T) → (B, 64, 32, T)
             nn.Conv2d(32, 64, kernel_size=(3, 3), stride=(2, 1), padding=(1, 1), bias=False),
             nn.BatchNorm2d(64),
             nn.GELU(),
-
-            # (B, 64, 32, T) → (B, 128, 16, T)
             nn.Conv2d(64, 128, kernel_size=(3, 3), stride=(2, 1), padding=(1, 1), bias=False),
             nn.BatchNorm2d(128),
             nn.GELU(),
-
             nn.AdaptiveAvgPool2d((1, None)),
         )
         self.proj = nn.Linear(128, d_model)
         self.norm = nn.LayerNorm(d_model)
 
     def forward(self, mel: torch.Tensor) -> torch.Tensor:
-        h = self.cnn(mel)             # (B, 128, 1, T)
-        h = h.squeeze(2)              # (B, 128, T)
-        h = h.permute(0, 2, 1)       # (B, T, 128)
-        return self.norm(self.proj(h))  # (B, T, D)
+        h = self.cnn(mel)
+        h = h.squeeze(2)
+        h = h.permute(0, 2, 1)
+        return self.norm(self.proj(h))
 
-# ─── Chargement AST ───────────────────────────────────────────────────────────
+
+# --- Chargement AST ----------------------------------------------------------
 
 def _try_load_ast(name: str) -> Tuple[nn.Module, bool]:
     try:
@@ -55,8 +55,10 @@ def _try_load_ast(name: str) -> Tuple[nn.Module, bool]:
         print(f"[Model] AST unavailable ({e}). Using LightTransformer.")
         return None, False
 
+
 class LightTransformerEncoder(nn.Module):
     """Fallback si AST indisponible."""
+
     def __init__(self, d_model=Config.D_MODEL, nhead=8, num_layers=4,
                  dim_ff=2048, dropout=Config.DROPOUT):
         super().__init__()
@@ -82,7 +84,8 @@ class LightTransformerEncoder(nn.Module):
             def __init__(self, h): self.last_hidden_state = h
         return _Out(out)
 
-# ─── Modèle principal ─────────────────────────────────────────────────────────
+
+# --- Modèle principal --------------------------------------------------------
 
 class MRAST(nn.Module):
     def __init__(self, pretrained: bool = True):
@@ -102,17 +105,20 @@ class MRAST(nn.Module):
             self.backbone = LightTransformerEncoder()
             self.use_ast = False
 
-        # Classifier amélioré pour le recall et la régularisation
-        d = Config.DROPOUT
+        # [MODIF B] Dropout 0.35 au lieu de 0.50
+        # Un dropout trop fort (0.50) masquait trop d'activations utiles,
+        # notamment celles des classes rares (Both, Wheeze) qui ont peu d'exemples.
+        # 0.35 maintient une régularisation efficace sans bloquer la convergence.
+        d = Config.DROPOUT  # 0.35 (v5)
         self.classifier = nn.Sequential(
             nn.LayerNorm(Config.D_MODEL),
             nn.Linear(Config.D_MODEL, 512),
             nn.GELU(),
             nn.BatchNorm1d(512),
-            nn.Dropout(d),
+            nn.Dropout(d),           # 0.35 (était 0.50)
             nn.Linear(512, 256),
             nn.GELU(),
-            nn.Dropout(d / 2),
+            nn.Dropout(d / 2),       # 0.175 (était 0.25)
             nn.Linear(256, Config.N_CLASSES),
         )
         self._init_weights()
