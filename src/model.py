@@ -168,7 +168,7 @@ class MRAST(nn.Module):
             nn.Dropout(d / 2),
             nn.Linear(256, Config.N_CLASSES),
         )"""
-           d = Config.DROPOUT
+        d = Config.DROPOUT
         self.classifier = nn.Sequential(
             nn.LayerNorm(Config.D_MODEL),
             nn.Linear(Config.D_MODEL, 512), # Augmenté pour mieux séparer les features
