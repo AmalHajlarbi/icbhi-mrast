@@ -156,18 +156,6 @@ class MRAST(nn.Module):
         else:
             self.backbone = LightTransformerEncoder()
             self.use_ast  = False
-
-        # FIX: Classifier simplifié avec Dropout réduit
-        # 2 couches (au lieu de 4) suffisent quand le backbone est puissant
-      """  d = Config.DROPOUT
-        self.classifier = nn.Sequential(
-            nn.LayerNorm(Config.D_MODEL),
-            nn.Dropout(d),
-            nn.Linear(Config.D_MODEL, 256),
-            nn.GELU(),
-            nn.Dropout(d / 2),
-            nn.Linear(256, Config.N_CLASSES),
-        )"""
         d = Config.DROPOUT
         self.classifier = nn.Sequential(
             nn.LayerNorm(Config.D_MODEL),
