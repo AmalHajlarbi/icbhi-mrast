@@ -56,7 +56,7 @@ class Config:
 
     # Run 3 confirmait : OVERSAMPLE fonctionne (Se et Sp montaient)
     # Après oversample : Normal=24%, Crackle=27%, Wheeze=27%, Both=21%
-    OVERSAMPLE = {0: 1 , 1: 2, 2: 3, 3: 5}
+    OVERSAMPLE = {0: 2 , 1: 3, 2: 3, 3: 4}
 
     # ─── Model ────────────────────────────────────────────────────────────────
     D_MODEL        = 768
@@ -68,7 +68,7 @@ class Config:
     EPOCHS              = 50
     WARMUP_EPOCHS       = 8
     EARLY_STOP_PATIENCE = 20
-    BATCH_SIZE          = 8
+    BATCH_SIZE          = 16
     GRAD_ACCUM          = 4    # batch effectif = 32
     NUM_WORKERS         = 2
 
@@ -76,7 +76,7 @@ class Config:
     LR_BASE     = 2e-5
     LR_BACKBONE = 1e-6
     LR_WARMUP   = 1e-6
-    WEIGHT_DECAY = 1e-4
+    WEIGHT_DECAY = 5e-4
 
     # ─── ASAM DÉSACTIVÉ (cause NaN dans tous les runs) ───────────────────────
     USE_ASAM  = False   # ← LA CORRECTION PRINCIPALE
@@ -101,7 +101,7 @@ class Config:
     THRESHOLD_BETA = 2.0
 
     # ─── Curriculum ───────────────────────────────────────────────────────────
-    CURRICULUM_HARD_EPOCH = 20
+    CURRICULUM_HARD_EPOCH = 25
 
     # ─── Misc ─────────────────────────────────────────────────────────────────
     DEVICE  = "cuda" if torch.cuda.is_available() else "cpu"
