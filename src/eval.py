@@ -1,12 +1,13 @@
 """
-eval.py — Évaluation complète MR-AST
-  - Macro Recall (sensibilité) = métrique principale
-  - Specificity (Normal recall = proxy)
-  - ICBHI Score = (Se + Sp) / 2
-  - Recall par classe
-  - Macro F1
-  - Matrice de confusion
-  - Optimisation des seuils de décision par F2-score
+eval.py v5 — Optimisation des seuils directement sur macro_recall
+
+MODIFICATIONS v5 :
+  [K] optimize_thresholds optimise maintenant macro_recall directement
+      (au lieu de F2-score par classe)
+      Raison : F2 optimise un compromise recall/precision par classe en silo.
+      Optimiser macro_recall directement donne des seuils mieux alignés
+      avec la métrique finale mesurée au test.
+  Reste inchangé : get_predictions, compute_icbhi_metrics, print_metrics, save_report
 """
 
 import os
@@ -20,13 +21,13 @@ from torch.amp import autocast
 from torch.utils.data import DataLoader
 from sklearn.metrics import (
     recall_score, f1_score, accuracy_score,
-    confusion_matrix, fbeta_score, classification_report,
+    confusion_matrix, fbeta_score,
 )
 
 from config import Config
 
 
-# ─── Inférence batch ──────────────────────────────────────────────────────────
+# --- Inférence batch ---------------------------------------------------------
 
 @torch.no_grad()
 def get_predictions(
@@ -35,12 +36,6 @@ def get_predictions(
     device:     torch.device,
     thresholds: Optional[List[float]] = None,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """
-    Retourne (all_probs, all_preds, all_labels).
-      all_probs  : (N, C) float32  — probabilités softmax
-      all_preds  : (N,)  int       — classe prédite
-      all_labels : (N,)  int       — label ground truth
-    """
     model.eval()
     all_probs:  List[np.ndarray] = []
     all_labels: List[int]        = []
@@ -55,12 +50,11 @@ def get_predictions(
         all_probs.append(probs)
         all_labels.extend(labels.numpy().tolist())
 
-    all_probs  = np.vstack(all_probs)            # (N, C)
+    all_probs  = np.vstack(all_probs)
     all_labels = np.array(all_labels, dtype=int)
 
     if thresholds is not None:
-        # Décision ajustée : argmax du score décalé par threshold
-        shifted = all_probs - np.array(thresholds).reshape(1, -1)
+        shifted   = all_probs - np.array(thresholds).reshape(1, -1)
         all_preds = np.argmax(shifted, axis=1)
     else:
         all_preds = np.argmax(all_probs, axis=1)
@@ -68,38 +62,23 @@ def get_predictions(
     return all_probs, all_preds, all_labels
 
 
-# ─── Calcul métriques ICBHI ───────────────────────────────────────────────────
+# --- Calcul métriques ICBHI --------------------------------------------------
 
 def compute_icbhi_metrics(
     preds:  np.ndarray,
     labels: np.ndarray,
 ) -> Dict:
-    """
-    Calcule toutes les métriques requises :
-      - Sensitivity (Se) = Macro Recall (sur les 4 classes)
-      - Specificity (Sp) = Recall de la classe Normal (proxy officiel ICBHI)
-      - ICBHI Score = (Se + Sp) / 2
-      - Recall par classe
-      - Macro F1
-      - Accuracy
-      - Matrice de confusion
-    """
-    # Macro recall (sensibilité globale)
     macro_recall = recall_score(labels, preds, average="macro", zero_division=0)
 
-    # Specificity : recall de la classe Normal (index 0) comme proxy
     per_class_recall = recall_score(labels, preds, average=None, zero_division=0)
     specificity = float(per_class_recall[0]) if len(per_class_recall) > 0 else 0.0
 
-    # ICBHI Score officiel
     icbhi = (macro_recall + specificity) / 2.0
 
-    # Autres métriques
-    macro_f1  = f1_score(labels, preds, average="macro",    zero_division=0)
-    accuracy  = accuracy_score(labels, preds)
-    cm        = confusion_matrix(labels, preds, labels=list(range(Config.N_CLASSES)))
+    macro_f1 = f1_score(labels, preds, average="macro",    zero_division=0)
+    accuracy = accuracy_score(labels, preds)
+    cm       = confusion_matrix(labels, preds, labels=list(range(Config.N_CLASSES)))
 
-    # Recall F2 par classe (β=2 : recall > precision)
     f2_per_class = {}
     for c, cls_name in enumerate(Config.CLASSES):
         bin_labels = (labels == c).astype(int)
@@ -124,7 +103,7 @@ def compute_icbhi_metrics(
     }
 
 
-# ─── Fonction principale d'évaluation ────────────────────────────────────────
+# --- Fonction principale d'évaluation ----------------------------------------
 
 def evaluate(
     model:      nn.Module,
@@ -132,12 +111,11 @@ def evaluate(
     device:     torch.device,
     thresholds: Optional[List[float]] = None,
 ) -> Dict:
-    """Interface principale : retourne le dict complet de métriques."""
     _, preds, labels = get_predictions(model, loader, device, thresholds)
     return compute_icbhi_metrics(preds, labels)
 
 
-# ─── Optimisation des seuils de décision ─────────────────────────────────────
+# --- Optimisation des seuils de décision -------------------------------------
 
 def optimize_thresholds(
     model:  nn.Module,
@@ -147,34 +125,42 @@ def optimize_thresholds(
     n_grid: int   = 80,
 ) -> List[float]:
     """
-    Grid search sur les seuils par classe pour maximiser le F-beta score (β=2).
-    Approche séquentielle : optimise un seuil à la fois en fixant les autres.
+    [MODIF K] Grid search sur les seuils pour maximiser le MACRO RECALL global.
 
+    Avant (v4) : optimisait F2-score PAR CLASSE de façon indépendante.
+    Problème : F2 optimise un compromis recall/precision par classe en silo,
+    ce qui peut améliorer le recall d'une classe au détriment des autres.
+    Le résultat final en macro recall était sous-optimal.
+
+    Après (v5) : optimise la macro_recall GLOBALE.
+    Pour chaque classe c, on cherche le seuil t qui maximise la macro_recall
+    en gardant les autres seuils fixes.
+    Aligné directement avec la métrique finale.
+
+    Note : on garde beta=1.5 comme fallback mais la métrique principale est recall.
     Retourne : list de seuils [Normal, Crackle, Wheeze, Both]
-    Typiquement : [0.45, 0.38, 0.28, 0.22]
     """
     probs, _, labels = get_predictions(model, loader, device, thresholds=None)
     best_thresholds  = [0.5] * Config.N_CLASSES
 
     for c in range(Config.N_CLASSES):
-        best_f2 = 0.0
-        bin_labels = (labels == c).astype(int)
+        best_macro_recall = 0.0
 
         for t in np.linspace(0.05, 0.95, n_grid):
             candidate = list(best_thresholds)
             candidate[c] = t
-            shifted  = probs - np.array(candidate).reshape(1, -1)
-            cur_preds = np.argmax(shifted, axis=1)
-            bin_preds = (cur_preds == c).astype(int)
-            f2 = fbeta_score(bin_labels, bin_preds, beta=beta, zero_division=0)
-            if f2 > best_f2:
-                best_f2 = f2
+            shifted      = probs - np.array(candidate).reshape(1, -1)
+            cur_preds    = np.argmax(shifted, axis=1)
+            # [MODIF K] Optimiser macro_recall directement (pas F2 par classe)
+            macro_r = recall_score(labels, cur_preds, average="macro", zero_division=0)
+            if macro_r > best_macro_recall:
+                best_macro_recall = macro_r
                 best_thresholds[c] = t
 
     return best_thresholds
 
 
-# ─── Affichage des métriques ──────────────────────────────────────────────────
+# --- Affichage des métriques -------------------------------------------------
 
 def print_metrics(metrics: Dict, title: str = "Evaluation Results") -> None:
     sep = "=" * 60
@@ -209,7 +195,7 @@ def print_metrics(metrics: Dict, title: str = "Evaluation Results") -> None:
     print(sep + "\n")
 
 
-# ─── Sauvegarde rapport complet ───────────────────────────────────────────────
+# --- Sauvegarde rapport complet ----------------------------------------------
 
 def save_report(metrics: Dict, thresholds: List[float], output_dir: str) -> None:
     report = {
@@ -219,10 +205,10 @@ def save_report(metrics: Dict, thresholds: List[float], output_dir: str) -> None
     path = os.path.join(output_dir, "evaluation_report.json")
     with open(path, "w") as f:
         json.dump(report, f, indent=2)
-    print(f"Report saved → {path}")
+    print(f"Report saved -> {path}")
 
 
-# ─── Script standalone ────────────────────────────────────────────────────────
+# --- Script standalone -------------------------------------------------------
 
 if __name__ == "__main__":
     import argparse
@@ -234,8 +220,7 @@ if __name__ == "__main__":
     parser.add_argument("--checkpoint",  required=True)
     parser.add_argument("--data_dir",    default=Config.DATA_DIR)
     parser.add_argument("--split_file",  default=Config.SPLIT_FILE)
-    parser.add_argument("--thresholds",  default=None,
-                        help="Path to thresholds.json (optional)")
+    parser.add_argument("--thresholds",  default=None)
     parser.add_argument("--output_dir",  default=Config.OUTPUT_DIR)
     args = parser.parse_args()
 
