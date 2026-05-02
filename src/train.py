@@ -159,7 +159,6 @@ def train(
         factor=0.5,        # divise LR par 2
         patience=8,        # attend 8 epochs
         min_lr=1e-6,
-        verbose=True,
     )
 
     # Warmup manuel (5 epochs)
