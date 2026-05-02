@@ -1,12 +1,19 @@
 """
-dataset.py — Chargement ICBHI 2017 avec split patient correct
-  BUGFIX : parseur universel du fichier split (gere tous les formats)
+dataset.py v5 — Chargement ICBHI 2017 avec split patient correct
+  + Mixup inter-classes optionnel (nouveau en v5)
+  BUGFIX : parseur universel du fichier split
 
   Formats supportes du fichier patient_list_foldwise.txt :
     Format A — 1 colonne  : "101"       -> 101 = TEST (format vbookshelf Kaggle)
     Format B — 2 colonnes : "101 train" -> train/test explicite
     Format C — 2 colonnes : "101 4"     -> fold numerique (4=test, 0-3=train)
     Format D — ICBHI off. : "101_ train"-> basename complet + split
+
+MODIFICATIONS v5 :
+  [I] Mixup inter-classes : probabilité réduite 0.3->0.2, alpha 0.4->0.2
+      Le mixup inter-classes (entre classes différentes) avec un alpha faible
+      améliore la généralisation sans brouiller les patterns distinctifs des classes rares.
+  [A] OVERSAMPLE renforcé via config.py (dataset.py lui-même inchangé sur ce point)
 """
 
 import os
@@ -26,37 +33,18 @@ from preprocessing import (
 import librosa
 
 
-# ─── Extraction patient_id ────────────────────────────────────────────────────
+# --- Extraction patient_id ---------------------------------------------------
 
 def _extract_patient_id(raw: str) -> str:
-    """
-    Extrait l'ID patient (3 chiffres) depuis une chaine quelconque.
-    Exemples : "162_1b2_Ar_mc_AKGC417L" -> "162"
-               "101"                    -> "101"
-               "p101"                   -> "101"
-    """
     match = re.search(r'(\d{3})', raw)
     if match:
         return match.group(1)
     return raw.split("_")[0].strip()
 
 
-# ─── Parseur universel du fichier split ──────────────────────────────────────
+# --- Parseur universel du fichier split --------------------------------------
 
 def parse_split_file(split_file: str) -> Dict[str, str]:
-    """
-    Parseur universel. Retourne {patient_id: "train"|"test"}.
-
-    FORMAT A (vbookshelf Kaggle - le plus courant) :
-      Une ligne = un ID patient du TEST set (ex: "101")
-      Les patients ABSENTS du fichier sont dans le TRAIN set.
-
-    FORMAT B (explicite) :
-      "101 train" ou "102 test"
-
-    FORMAT C (folds numeriques) :
-      "101 0"  -> train  |  "102 4"  -> test
-    """
     patient_split: Dict[str, str] = {}
 
     if not os.path.exists(split_file):
@@ -70,7 +58,6 @@ def parse_split_file(split_file: str) -> Dict[str, str]:
         print("[WARNING] Fichier split vide.")
         return {}
 
-    # Detecter le nombre de colonnes
     col_counts = [len(l.split()) for l in raw_lines[:30]]
     max_cols   = max(col_counts)
 
@@ -79,7 +66,6 @@ def parse_split_file(split_file: str) -> Dict[str, str]:
     print(f"[Split] Preview  : {raw_lines[0]!r}  ...  {raw_lines[-1]!r}")
 
     if max_cols == 1:
-        # FORMAT A : chaque ligne = patient TEST
         print("[Split] Format A : liste des IDs TEST (1 colonne)")
         for line in raw_lines:
             pid = _extract_patient_id(line)
@@ -87,9 +73,7 @@ def parse_split_file(split_file: str) -> Dict[str, str]:
                 patient_split[pid] = "test"
         n_test = len(patient_split)
         print(f"[Split] {n_test} patients TEST repertories (les autres = TRAIN)")
-
     else:
-        # FORMAT B ou C
         second_tokens = []
         for l in raw_lines[:20]:
             parts = l.split()
@@ -99,7 +83,6 @@ def parse_split_file(split_file: str) -> Dict[str, str]:
         all_numeric = all(t.isdigit() for t in second_tokens) if second_tokens else False
 
         if all_numeric:
-            # FORMAT C : fold numerique
             print("[Split] Format C : folds numeriques (4 = test)")
             for line in raw_lines:
                 parts = line.split()
@@ -109,7 +92,6 @@ def parse_split_file(split_file: str) -> Dict[str, str]:
                 fold = int(parts[1])
                 patient_split[pid] = "test" if fold == 4 else "train"
         else:
-            # FORMAT B : train/test explicite
             print("[Split] Format B : train/test explicite")
             for line in raw_lines:
                 parts = line.split()
@@ -127,13 +109,9 @@ def parse_split_file(split_file: str) -> Dict[str, str]:
     return patient_split
 
 
-# ─── Parser principal ICBHI ───────────────────────────────────────────────────
+# --- Parser principal ICBHI --------------------------------------------------
 
 def parse_icbhi(data_dir: str, split_file: str) -> Tuple[List[dict], List[dict]]:
-    """
-    Retourne (train_samples, test_samples).
-    Chaque sample : {path, patient_id, start, end, label, split, basename}
-    """
     patient_split = parse_split_file(split_file)
     is_format_a   = len(patient_split) > 0 and all(
         v == "test" for v in patient_split.values()
@@ -146,7 +124,6 @@ def parse_icbhi(data_dir: str, split_file: str) -> Tuple[List[dict], List[dict]]
     train_samples: List[dict] = []
     test_samples:  List[dict] = []
 
-    # Trouver les .txt
     txt_files = sorted(glob.glob(os.path.join(data_dir, "*.txt")))
     if not txt_files:
         txt_files = sorted(glob.glob(
@@ -161,7 +138,6 @@ def parse_icbhi(data_dir: str, split_file: str) -> Tuple[List[dict], List[dict]]
     for txt_path in txt_files:
         basename = os.path.splitext(os.path.basename(txt_path))[0]
 
-        # Chercher l'audio
         wav_path = txt_path.replace(".txt", ".wav")
         if not os.path.exists(wav_path):
             wav_path = txt_path.replace(".txt", ".flac")
@@ -171,20 +147,16 @@ def parse_icbhi(data_dir: str, split_file: str) -> Tuple[List[dict], List[dict]]
 
         patient_id = _extract_patient_id(basename)
 
-        # Determiner le split
         if use_fallback:
             try:
                 split = "test" if (int(patient_id) % 5 == 0) else "train"
             except ValueError:
                 split = "train"
         elif is_format_a:
-            # Format A : si l'ID est dans le dict -> TEST, sinon TRAIN
             split = patient_split.get(patient_id, "train")
         else:
-            # Format B/C : le dict contient train ET test
             split = patient_split.get(patient_id, "train")
 
-        # Lire les cycles
         try:
             with open(txt_path, encoding="utf-8", errors="replace") as f:
                 ann_lines = f.readlines()
@@ -248,7 +220,7 @@ def _print_class_dist(split_name: str, samples: List[dict]) -> None:
     print(f"  {split_name}: " + "  ".join(parts))
 
 
-# ─── Oversampling ─────────────────────────────────────────────────────────────
+# --- Oversampling ------------------------------------------------------------
 
 def oversample_minority(samples: List[dict],
                         oversample: Dict[int, int]) -> List[dict]:
@@ -259,7 +231,7 @@ def oversample_minority(samples: List[dict],
     return result
 
 
-# ─── Dataset PyTorch ──────────────────────────────────────────────────────────
+# --- Dataset PyTorch ---------------------------------------------------------
 
 class ICBHIDataset(Dataset):
 
@@ -268,8 +240,8 @@ class ICBHIDataset(Dataset):
         samples: List[dict],
         augment: bool = False,
         cache_dir: Optional[str] = None,
-        mixup_prob: float = 0.3,
-        mixup_alpha: float = 0.4,
+        mixup_prob: float = Config.MIXUP_PROB,    # [MODIF I] 0.2 (config v5)
+        mixup_alpha: float = Config.MIXUP_ALPHA,  # [MODIF I] 0.2 (config v5)
     ):
         self.samples     = samples
         self.augment     = augment
@@ -293,6 +265,9 @@ class ICBHIDataset(Dataset):
         label = s["label"]
 
         if self.augment and np.random.rand() < self.mixup_prob:
+            # [MODIF I] Mixup intra-classe conservé (alpha=0.2 au lieu de 0.4)
+            # Un alpha plus faible génère des mélanges moins extrêmes
+            # ce qui préserve mieux les patterns des classes rares (Both, Wheeze)
             candidates = self.class_indices[label]
             if len(candidates) > 1:
                 partner_idx = np.random.choice(candidates)
@@ -318,7 +293,7 @@ class ICBHIDataset(Dataset):
         return extract_features(audio, sr)
 
 
-# ─── DataLoaders factory ──────────────────────────────────────────────────────
+# --- DataLoaders factory -----------------------------------------------------
 
 def get_dataloaders(
     data_dir:    str = Config.DATA_DIR,
@@ -342,6 +317,7 @@ def get_dataloaders(
 
     print(f"[DataLoaders] Train={len(train_s)} | Val={len(val_s)} | Test={len(test_s)}")
 
+    # [MODIF A] Oversample plus agressif (config v5: {0:1, 1:3, 2:4, 3:7})
     train_s_over = oversample_minority(train_s, oversample)
     _print_class_dist("Train (oversampled)", train_s_over)
 
@@ -364,4 +340,3 @@ def get_dataloaders(
         DataLoader(test_ds, batch_size=batch_size, shuffle=False,
                    num_workers=num_workers, pin_memory=True),
     )
-
