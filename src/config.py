@@ -50,7 +50,7 @@ class Config:
     # Wheeze (13%) → ×6
     # Crackle (27%) → ×3
     # Normal (53%) → ×1 (déjà majoritaire)
-    OVERSAMPLE = {0: 1, 1: 2, 2: 2, 3: 4}
+    OVERSAMPLE = {0: 1, 1: 2, 2: 3, 3: 6}
 
     # ─── Modèle LSTM ──────────────────────────────────────────────────────────
     # CNN features
