@@ -159,11 +159,23 @@ class MRAST(nn.Module):
 
         # FIX: Classifier simplifié avec Dropout réduit
         # 2 couches (au lieu de 4) suffisent quand le backbone est puissant
-        d = Config.DROPOUT
+      """  d = Config.DROPOUT
         self.classifier = nn.Sequential(
             nn.LayerNorm(Config.D_MODEL),
             nn.Dropout(d),
             nn.Linear(Config.D_MODEL, 256),
+            nn.GELU(),
+            nn.Dropout(d / 2),
+            nn.Linear(256, Config.N_CLASSES),
+        )"""
+           d = Config.DROPOUT
+        self.classifier = nn.Sequential(
+            nn.LayerNorm(Config.D_MODEL),
+            nn.Linear(Config.D_MODEL, 512), # Augmenté pour mieux séparer les features
+            nn.GELU(),
+            nn.BatchNorm1d(512), # Ajout pour stabiliser le recall
+            nn.Dropout(d),
+            nn.Linear(512, 256),
             nn.GELU(),
             nn.Dropout(d / 2),
             nn.Linear(256, Config.N_CLASSES),
@@ -176,14 +188,26 @@ class MRAST(nn.Module):
             for p in m.parameters():
                 if p.dim() > 1:
                     nn.init.xavier_uniform_(p)
-
+"""
     def freeze_backbone(self, freeze: bool = True):
         if self.use_ast:
             for p in self.backbone.parameters():
                 p.requires_grad = not freeze
             status = "gelé" if freeze else "dégelé"
             print(f"[Model] Backbone {status}")
-
+"""
+    def freeze_selective(self, num_layers_to_freeze: int = 6):
+        """
+        Gèle les premières couches du transformateur et ne laisse 
+        que les dernières (plus sémantiques) entraînables.
+        """
+        if self.use_ast:
+            # L'encodeur AST a généralement 12 couches
+            for i, layer in enumerate(self.backbone.layer):
+                for p in layer.parameters():
+                    p.requires_grad = (i >= num_layers_to_freeze)
+            print(f"[Model] {num_layers_to_freeze} premières couches gelées définitivement")
+          
     def _run_backbone(self, x: torch.Tensor) -> torch.Tensor:
         """
         x: (B, T, D) — séquence de tokens MEL
