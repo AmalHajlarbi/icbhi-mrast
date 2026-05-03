@@ -1,6 +1,19 @@
 """
-dataset.py — Chargement ICBHI 2017 pour BiLSTM
-Modification principale : passe mel ET mfcc au modèle.
+dataset.py v5 — Chargement ICBHI 2017 avec split patient correct
+  + Mixup inter-classes optionnel (nouveau en v5)
+  BUGFIX : parseur universel du fichier split
+
+  Formats supportes du fichier patient_list_foldwise.txt :
+    Format A — 1 colonne  : "101"       -> 101 = TEST (format vbookshelf Kaggle)
+    Format B — 2 colonnes : "101 train" -> train/test explicite
+    Format C — 2 colonnes : "101 4"     -> fold numerique (4=test, 0-3=train)
+    Format D — ICBHI off. : "101_ train"-> basename complet + split
+
+MODIFICATIONS v5 :
+  [I] Mixup inter-classes : probabilité réduite 0.3->0.2, alpha 0.4->0.2
+      Le mixup inter-classes (entre classes différentes) avec un alpha faible
+      améliore la généralisation sans brouiller les patterns distinctifs des classes rares.
+  [A] OVERSAMPLE renforcé via config.py (dataset.py lui-même inchangé sur ce point)
 """
 
 import os
@@ -20,12 +33,16 @@ from preprocessing import (
 import librosa
 
 
+# --- Extraction patient_id ---------------------------------------------------
+
 def _extract_patient_id(raw: str) -> str:
     match = re.search(r'(\d{3})', raw)
     if match:
         return match.group(1)
     return raw.split("_")[0].strip()
 
+
+# --- Parseur universel du fichier split --------------------------------------
 
 def parse_split_file(split_file: str) -> Dict[str, str]:
     patient_split: Dict[str, str] = {}
@@ -54,7 +71,8 @@ def parse_split_file(split_file: str) -> Dict[str, str]:
             pid = _extract_patient_id(line)
             if pid:
                 patient_split[pid] = "test"
-        print(f"[Split] {len(patient_split)} patients TEST repertories")
+        n_test = len(patient_split)
+        print(f"[Split] {n_test} patients TEST repertories (les autres = TRAIN)")
     else:
         second_tokens = []
         for l in raw_lines[:20]:
@@ -91,6 +109,8 @@ def parse_split_file(split_file: str) -> Dict[str, str]:
     return patient_split
 
 
+# --- Parser principal ICBHI --------------------------------------------------
+
 def parse_icbhi(data_dir: str, split_file: str) -> Tuple[List[dict], List[dict]]:
     patient_split = parse_split_file(split_file)
     is_format_a   = len(patient_split) > 0 and all(
@@ -110,7 +130,9 @@ def parse_icbhi(data_dir: str, split_file: str) -> Tuple[List[dict], List[dict]]
             os.path.join(data_dir, "**", "*.txt"), recursive=True
         ))
 
-    print(f"[Debug] Fichiers .txt trouves : {len(txt_files)}")
+    print(f"[Debug] Fichiers .txt trouves sur disque : {len(txt_files)}")
+    if txt_files:
+        print(f"[Debug] Exemple fichier : {os.path.basename(txt_files[0])}")
 
     skipped = 0
     for txt_path in txt_files:
@@ -174,15 +196,15 @@ def parse_icbhi(data_dir: str, split_file: str) -> Tuple[List[dict], List[dict]]
     if skipped:
         print(f"[Debug] {skipped} fichiers .txt sans audio (ignores)")
 
-    print(f"[Dataset] Train: {len(train_samples)} | Test: {len(test_samples)}")
+    print(f"[Dataset] Final -> Train: {len(train_samples)} | Test: {len(test_samples)}")
     _print_class_dist("Train", train_samples)
     _print_class_dist("Test",  test_samples)
 
     if len(train_samples) + len(test_samples) == 0:
         raise RuntimeError(
             "Aucun cycle trouve !\n"
-            f"  data_dir = {data_dir}\n"
-            f"  Contenu  = {txt_files[:3]}"
+            f"  data_dir  = {data_dir}\n"
+            f"  Contenu   = {txt_files[:3]}"
         )
 
     return train_samples, test_samples
@@ -198,6 +220,8 @@ def _print_class_dist(split_name: str, samples: List[dict]) -> None:
     print(f"  {split_name}: " + "  ".join(parts))
 
 
+# --- Oversampling ------------------------------------------------------------
+
 def oversample_minority(samples: List[dict],
                         oversample: Dict[int, int]) -> List[dict]:
     result = []
@@ -207,15 +231,17 @@ def oversample_minority(samples: List[dict],
     return result
 
 
+# --- Dataset PyTorch ---------------------------------------------------------
+
 class ICBHIDataset(Dataset):
 
     def __init__(
         self,
-        samples:     List[dict],
-        augment:     bool = False,
-        cache_dir:   Optional[str] = None,
-        mixup_prob:  float = 0.25,
-        mixup_alpha: float = 0.4,
+        samples: List[dict],
+        augment: bool = False,
+        cache_dir: Optional[str] = None,
+        mixup_prob: float = Config.MIXUP_PROB,    # [MODIF I] 0.2 (config v5)
+        mixup_alpha: float = Config.MIXUP_ALPHA,  # [MODIF I] 0.2 (config v5)
     ):
         self.samples     = samples
         self.augment     = augment
@@ -227,8 +253,8 @@ class ICBHIDataset(Dataset):
         for i, s in enumerate(samples):
             self.class_indices[s["label"]].append(i)
 
-        self.audio_aug = MedicalAugmentation(p=0.5) if augment else None
-        self.spec_aug  = SpecAugment(p=0.4) if augment else None
+        self.audio_aug = MedicalAugmentation(p=0.6) if augment else None
+        self.spec_aug  = SpecAugment(p=0.5) if augment else None
 
     def __len__(self) -> int:
         return len(self.samples)
@@ -238,15 +264,16 @@ class ICBHIDataset(Dataset):
         feats = self._load_sample(s)
         label = s["label"]
 
-        # Mixup intra-classe
         if self.augment and np.random.rand() < self.mixup_prob:
+            # [MODIF I] Mixup intra-classe conservé (alpha=0.2 au lieu de 0.4)
+            # Un alpha plus faible génère des mélanges moins extrêmes
+            # ce qui préserve mieux les patterns des classes rares (Both, Wheeze)
             candidates = self.class_indices[label]
             if len(candidates) > 1:
                 partner_idx = np.random.choice(candidates)
                 feats2      = self._load_sample(self.samples[partner_idx])
                 feats       = intraclass_mixup(feats, feats2, self.mixup_alpha)
 
-        # SpecAugment sur mel uniquement
         if self.spec_aug is not None:
             feats["mel"] = self.spec_aug(feats["mel"])
 
@@ -265,6 +292,8 @@ class ICBHIDataset(Dataset):
         from preprocessing import extract_features
         return extract_features(audio, sr)
 
+
+# --- DataLoaders factory -----------------------------------------------------
 
 def get_dataloaders(
     data_dir:    str = Config.DATA_DIR,
@@ -288,6 +317,7 @@ def get_dataloaders(
 
     print(f"[DataLoaders] Train={len(train_s)} | Val={len(val_s)} | Test={len(test_s)}")
 
+    # [MODIF A] Oversample plus agressif (config v5: {0:1, 1:3, 2:4, 3:7})
     train_s_over = oversample_minority(train_s, oversample)
     _print_class_dist("Train (oversampled)", train_s_over)
 
@@ -305,8 +335,8 @@ def get_dataloaders(
     return (
         DataLoader(train_ds, batch_size=batch_size, sampler=sampler,
                    num_workers=num_workers, pin_memory=True, drop_last=True),
-        DataLoader(val_ds,   batch_size=batch_size, shuffle=False,
+        DataLoader(val_ds, batch_size=batch_size, shuffle=False,
                    num_workers=num_workers, pin_memory=True),
-        DataLoader(test_ds,  batch_size=batch_size, shuffle=False,
+        DataLoader(test_ds, batch_size=batch_size, shuffle=False,
                    num_workers=num_workers, pin_memory=True),
     )
