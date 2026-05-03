@@ -44,16 +44,7 @@ def extract_mel(audio: np.ndarray, sr: int = Config.SAMPLE_RATE) -> np.ndarray:
     return normalize_2d(mel_db).astype(np.float32)
 
 
-def extract_mfcc(audio: np.ndarray, sr: int = Config.SAMPLE_RATE) -> np.ndarray:
-    """MFCC → (N_MFCC, SPEC_TIME)"""
-    mfcc = librosa.feature.mfcc(
-        y=audio, sr=sr,
-        n_mfcc=Config.N_MFCC,
-        n_fft=Config.N_FFT,
-        hop_length=Config.HOP_LENGTH,
-    )
-    mfcc = resize_time(mfcc, Config.SPEC_TIME)
-    return normalize_2d(mfcc).astype(np.float32)
+
 
 
 def extract_features(audio: np.ndarray,
@@ -68,7 +59,7 @@ def extract_features(audio: np.ndarray,
     audio = audio / (np.max(np.abs(audio)) + 1e-8)
 
     mel  = extract_mel(audio, sr)    # (N_MELS, T)
-    mfcc = extract_mfcc(audio, sr)   # (N_MFCC, T)
+    #mfcc = extract_mfcc(audio, sr)   # (N_MFCC, T)
 
     # Séquence temporelle : transposer pour avoir (T, features)
     # Le LSTM lit frame par frame : frame_t = [mel_t ; mfcc_t]
@@ -79,7 +70,7 @@ def extract_features(audio: np.ndarray,
 
     return {
         "mel":  torch.from_numpy(mel).unsqueeze(0),    # (1, N_MELS, T)
-        "mfcc": torch.from_numpy(mfcc).unsqueeze(0),   # (1, N_MFCC, T)
+       # "mfcc": torch.from_numpy(mfcc).unsqueeze(0),   # (1, N_MFCC, T)
         "seq":  torch.from_numpy(seq),                  # (T, feat_dim)
     }
 
@@ -100,7 +91,7 @@ def load_or_compute(audio_path: str, start: float, end: float,
             data = np.load(cpath)
             result = {
                 "mel":  torch.from_numpy(data["mel"]).unsqueeze(0),
-                "mfcc": torch.from_numpy(data["mfcc"]).unsqueeze(0),
+               # "mfcc": torch.from_numpy(data["mfcc"]).unsqueeze(0),
                 "seq":  torch.from_numpy(data["seq"]),
             }
             return result
@@ -114,7 +105,7 @@ def load_or_compute(audio_path: str, start: float, end: float,
         np.savez_compressed(
             cpath,
             mel=feats["mel"].squeeze(0).numpy(),
-            mfcc=feats["mfcc"].squeeze(0).numpy(),
+           # mfcc=feats["mfcc"].squeeze(0).numpy(),
             seq=feats["seq"].numpy(),
         )
     return feats
